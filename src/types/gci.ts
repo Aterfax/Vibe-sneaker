@@ -1,0 +1,228 @@
+export type Coalition = 'BLUE' | 'RED' | 'NEUTRAL';
+
+export type TrackDomain = 'AIR' | 'SEA' | 'GROUND';
+
+export type TrackRole =
+  | 'FIGHTER'
+  | 'ATTACK'
+  | 'AWACS'
+  | 'TANKER'
+  | 'BOMBER'
+  | 'HELO'
+  | 'SAM'
+  | 'EWR'
+  | 'SHIP'
+  | 'UNKNOWN';
+
+export interface HistoryPoint {
+  lat: number;
+  lon: number;
+  altFt: number;
+  t: number;
+}
+
+export interface RadarTrack {
+  id: string;
+  callsign: string;
+  pilot?: string;
+  type: string;
+  coalition: Coalition;
+  domain: TrackDomain;
+  role: TrackRole;
+  lat: number;
+  lon: number;
+  altitudeFt: number;
+  speedKt: number;
+  headingDeg: number;
+  verticalFpm: number;
+  fuelPct?: number;
+  radarActive?: boolean;
+  watched?: boolean;
+  warningRadiusNm?: number;
+  threatRadiusNm?: number;
+  groupSize?: number;
+  squawk?: string;
+  history: HistoryPoint[];
+  patrolCenter?: { lat: number; lon: number };
+  patrolRadiusNm?: number;
+  targetHeadingDeg?: number;
+  targetAltFt?: number;
+  targetSpeedKt?: number;
+}
+
+export interface TrackRadiusConfig {
+  warningRadiusNm?: number;
+  threatRadiusNm?: number;
+}
+
+export interface TrackProximityAlert {
+  id: string;
+  protectedTrackId: string;
+  protectedCallsign: string;
+  intruderTrackId: string;
+  intruderCallsign: string;
+  intruderType: string;
+  severity: 'WARNING' | 'THREAT';
+  rangeNm: number;
+  bearingDeg: number;
+}
+
+export interface Airbase {
+  id: string;
+  name: string;
+  icao: string;
+  coalition: Coalition;
+  lat: number;
+  lon: number;
+  elevationFt: number;
+  runwayHdg: number;
+  tacan?: string;
+}
+
+export interface WatchZone {
+  id: string;
+  label: string;
+  lat: number;
+  lon: number;
+  radiusNm: number;
+  watchCoalition: Coalition | 'ALL';
+  enabled: boolean;
+  breachedIds: string[];
+}
+
+export interface BraaPin {
+  id: string;
+  fromTrackId?: string;
+  fromLat: number;
+  fromLon: number;
+  fromLabel: string;
+  toTrackId?: string;
+  toLat: number;
+  toLon: number;
+  toLabel: string;
+}
+
+export interface BraaTelemetry {
+  bearingTrueDeg: number;
+  bearingMagDeg: number;
+  rangeNm: number;
+  altitudeFt: number;
+  angels: number;
+  aspectLabel: 'HOT' | 'FLANKING' | 'BEAM' | 'DRAG' | 'STATIC';
+  aspectAngleDeg: number;
+  closureKt: number | null;
+  interceptHeadingDeg: number | null;
+  ttgSeconds: number | null;
+  trackDirCardinal: string;
+}
+
+export interface HackTimer {
+  id: string;
+  label: string;
+  mode: 'COUNTDOWN' | 'COUNTUP';
+  initialSec: number;
+  elapsedOrRemainingSec: number;
+  running: boolean;
+}
+
+export interface TacticalEvent {
+  id: string;
+  zuluTime: string;
+  severity: 'INFO' | 'WARN' | 'CRITICAL';
+  message: string;
+  lat?: number;
+  lon?: number;
+  trackId?: string;
+}
+
+export type ScopeTheme = 'dark-radar' | 'night-amber' | 'daylight';
+export type MapLayerId =
+  | 'esri-dark-gray'
+  | 'esri-imagery'
+  | 'esri-topo'
+  | 'esri-light-gray'
+  | 'esri-streets'
+  | 'esri-relief'
+  | 'vector-radar';
+export type UnitSystem = 'IMPERIAL' | 'METRIC';
+export type DataBlockDensity = 'FULL' | 'COMPACT' | 'MINIMAL';
+
+export interface ScopeSettings {
+  theme: ScopeTheme;
+  mapLayer: MapLayerId;
+  mapOpacity: number;
+  units: UnitSystem;
+  showBullseyeGrid: boolean;
+  showRangeRings: boolean;
+  showTerrain: boolean;
+  showAirbases: boolean;
+  showThreatRings: boolean;
+  showTrails: boolean;
+  dataBlockDensity: DataBlockDensity;
+  audioAlerts: boolean;
+  useMagnetic: boolean;
+}
+
+export interface GeoPoint {
+  lat: number;
+  lon: number;
+}
+
+export interface TheaterData {
+  id: string;
+  name: string;
+  regionLabel: string;
+  centerLat: number;
+  centerLon: number;
+  defaultScaleNmPerScreen: number;
+  magneticVarDeg: number;
+  bullseye: {
+    name: string;
+    lat: number;
+    lon: number;
+  };
+  coastlines: GeoPoint[][];
+  ridges: GeoPoint[][];
+  airways: { label: string; points: GeoPoint[] }[];
+  airbases: Airbase[];
+  initialTracks: RadarTrack[];
+  initialWatchZones: WatchZone[];
+}
+
+export interface AcmiFrame {
+  timeSec: number;
+  tracks: Map<string, RadarTrack>;
+}
+
+export interface AcmiMission {
+  title: string;
+  referenceTimeIso: string;
+  durationSec: number;
+  frames: AcmiFrame[];
+  centerLat: number;
+  centerLon: number;
+  bullseyeLat: number;
+  bullseyeLon: number;
+}
+
+export type ServerConnectionKind = 'LOCAL_SIM' | 'TACVIEW_ACMI';
+
+export interface TargetServerProfile {
+  id: string;
+  name: string;
+  kind: ServerConnectionKind;
+  host?: string;
+  port?: number;
+  theaterId: string;
+  notes?: string;
+}
+
+export type ServerConnectionState = 'LOCAL' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
+
+export interface RelayPolicy {
+  mode: 'strict' | 'open';
+  allowedHosts: string[];
+  allowedPorts: number[];
+  allowPrivate: boolean;
+  configSource?: string;
+}

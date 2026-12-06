@@ -1,0 +1,949 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AcmiImportModal } from './components/AcmiImportModal';
+import { AirspaceRosterView } from './components/AirspaceRosterView';
+import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
+import { LeftControlPanel } from './components/LeftControlPanel';
+import { MissionRibbon } from './components/MissionRibbon';
+import { PictureModal } from './components/PictureModal';
+import { RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
+import { RightInspectorPanel } from './components/RightInspectorPanel';
+import { ServerManagerModal } from './components/ServerManagerModal';
+import { ThreatMatrixView } from './components/ThreatMatrixView';
+import { THEATERS } from './data/theaters';
+import {
+  AcmiMission,
+  BraaPin,
+  HackTimer,
+  RadarTrack,
+  RelayPolicy,
+  ScopeSettings,
+  ServerConnectionState,
+  TacticalEvent,
+  TargetServerProfile,
+  TrackProximityAlert,
+  TrackRadiusConfig,
+  WatchZone,
+} from './types/gci';
+import { parseAcmiText, StreamingAcmiSession } from './utils/acmiParser';
+import { playGciChime } from './utils/audioAlerts';
+import { bearingDeg, distanceNm } from './utils/geo';
+import { formatSimZulu, stepSimulationTracks } from './utils/simEngine';
+
+const ACTIVE_SERVER_STORAGE_KEY = 'overlord_gci_active_server_v4';
+
+// Initial placeholder list replaced on mount by GET /api/tacview/servers (config/servers.json)
+const INITIAL_OPERATOR_SERVERS: TargetServerProfile[] = [
+  {
+    id: 'srv-hoggit-gaw',
+    name: 'Hoggit · Georgia At War (GAW)',
+    kind: 'TACVIEW_ACMI',
+    theaterId: 'caucasus',
+    notes: 'Tacview ACMI endpoint · Caucasus PvE',
+  },
+  {
+    id: 'srv-local-sim',
+    name: 'Local Simulation',
+    kind: 'LOCAL_SIM',
+    theaterId: 'caucasus',
+    notes: 'Built-in client-side radar simulation',
+  },
+];
+
+const DEFAULT_SETTINGS: ScopeSettings = {
+  theme: 'dark-radar',
+  mapLayer: 'esri-dark-gray',
+  mapOpacity: 0.88,
+  units: 'IMPERIAL',
+  showBullseyeGrid: true,
+  showRangeRings: true,
+  showTerrain: true,
+  showAirbases: true,
+  showThreatRings: true,
+  showTrails: true,
+  dataBlockDensity: 'FULL',
+  audioAlerts: false,
+  useMagnetic: true,
+};
+
+function loadInitialServerId(servers: TargetServerProfile[]): string {
+  try {
+    const saved = localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY);
+    if (saved && servers.some((s) => s.id === saved)) return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return servers[0]?.id ?? 'srv-hoggit-gaw';
+}
+
+const CLIENT_TAB_STORAGE_KEY = 'overlord_gci_tab_id';
+let fallbackTabId: string | null = null;
+function getClientTabId(): string {
+  try {
+    const existing = sessionStorage.getItem(CLIENT_TAB_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,80}$/.test(existing)) return existing;
+    const next =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    sessionStorage.setItem(CLIENT_TAB_STORAGE_KEY, next);
+    return next;
+  } catch {
+    if (!fallbackTabId) {
+      fallbackTabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return fallbackTabId;
+  }
+}
+
+export default function App() {
+  const [activeView, setActiveView] = useState<ActiveWorkspaceView>('SCOPE');
+
+  // Operator-defined preselected servers & read-only whitelist policy from server filesystem
+  const [servers, setServers] = useState<TargetServerProfile[]>(INITIAL_OPERATOR_SERVERS);
+  const [activeServerId, setActiveServerId] = useState<string>(() =>
+    loadInitialServerId(INITIAL_OPERATOR_SERVERS)
+  );
+  const [relayPolicy, setRelayPolicy] = useState<RelayPolicy | null>(null);
+  const [connectionState, setConnectionState] = useState<ServerConnectionState>('LOCAL');
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState<number>(0);
+
+  const activeServer = useMemo(
+    () => servers.find((s) => s.id === activeServerId) ?? servers[0] ?? INITIAL_OPERATOR_SERVERS[0],
+    [servers, activeServerId]
+  );
+
+  const theater = useMemo(
+    () => THEATERS.find((t) => t.id === activeServer.theaterId) ?? THEATERS[0],
+    [activeServer.theaterId]
+  );
+
+  // Load authoritative preselected servers & filesystem whitelist policy from backend
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/tacview/servers')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (Array.isArray(data.servers) && data.servers.length > 0) {
+          const loadedServers = data.servers as TargetServerProfile[];
+          setServers(loadedServers);
+          setActiveServerId((prevId) => {
+            if (loadedServers.some((s) => s.id === prevId)) return prevId;
+            try {
+              const saved = localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY);
+              if (saved && loadedServers.some((s) => s.id === saved)) return saved;
+            } catch {
+              // ignore
+            }
+            return loadedServers[0].id;
+          });
+        }
+        if (data.policy && Array.isArray(data.policy.allowedHosts)) {
+          setRelayPolicy(data.policy as RelayPolicy);
+        }
+      })
+      .catch(() => {
+        // fallback if server endpoint is temporarily unreachable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, activeServerId);
+    } catch {
+      // ignore
+    }
+  }, [activeServerId]);
+
+  // Scope viewport state
+  const [centerLat, setCenterLat] = useState<number>(theater.centerLat);
+  const [centerLon, setCenterLon] = useState<number>(theater.centerLon);
+  const [scaleNm, setScaleNm] = useState<number>(theater.defaultScaleNmPerScreen);
+
+  // Simulation / Telemetry State
+  const [tracks, setTracks] = useState<RadarTrack[]>(() =>
+    activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks : []
+  );
+  const [trackRadii, setTrackRadii] = useState<Record<string, TrackRadiusConfig>>({});
+  const [liveBullseye, setLiveBullseye] = useState<{ name: string; lat: number; lon: number } | null>(
+    null
+  );
+  const [watchZones, setWatchZones] = useState<WatchZone[]>(() => theater.initialWatchZones);
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(
+    activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks[2]?.id ?? null : null
+  );
+  const [braaPins, setBraaPins] = useState<BraaPin[]>(() =>
+    activeServer.kind === 'LOCAL_SIM'
+      ? [
+          {
+            id: 'initial-braa-1',
+            fromTrackId: 'blue-viper1',
+            fromLat: 42.32,
+            fromLon: 41.72,
+            fromLabel: 'Viper 1-1',
+            toTrackId: 'red-flanker1',
+            toLat: 43.02,
+            toLon: 41.28,
+            toLabel: 'Flanker 41',
+          },
+        ]
+      : []
+  );
+  const [events, setEvents] = useState<TacticalEvent[]>([
+    {
+      id: 'init-1',
+      zuluTime: '14:00:00Z',
+      severity: 'INFO',
+      message: 'Overlord GCI initialized. Operator server roster active.',
+    },
+  ]);
+
+  const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  const [simSpeed, setSimSpeed] = useState<number>(1);
+  const [simTimeSec, setSimTimeSec] = useState<number>(0);
+
+  // ACMI playback state
+  const [acmiMission, setAcmiMission] = useState<AcmiMission | null>(null);
+  const [acmiTimeSec, setAcmiTimeSec] = useState<number>(0);
+
+  // Hack Timers
+  const [hackTimers, setHackTimers] = useState<HackTimer[]>([
+    {
+      id: 'ht-cap',
+      label: 'CAP Vul',
+      mode: 'COUNTDOWN',
+      initialSec: 45 * 60,
+      elapsedOrRemainingSec: 45 * 60,
+      running: true,
+    },
+    {
+      id: 'ht-tot',
+      label: 'Strike TOT',
+      mode: 'COUNTDOWN',
+      initialSec: 12 * 60,
+      elapsedOrRemainingSec: 12 * 60,
+      running: false,
+    },
+  ]);
+
+  const [settings, setSettings] = useState<ScopeSettings>(DEFAULT_SETTINGS);
+  const [toolMode, setToolMode] = useState<ScopeToolMode>('PAN');
+  const [pictureOpen, setPictureOpen] = useState<boolean>(false);
+  const [importOpen, setImportOpen] = useState<boolean>(false);
+  const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
+
+  // Sync Tailwind dark class with ScopeTheme
+  useEffect(() => {
+    const isLight = settings.theme === 'daylight';
+    document.documentElement.classList.toggle('dark', !isLight);
+  }, [settings.theme]);
+
+  // Handle Preselected Server Selection
+  const handleSelectServer = useCallback(
+    (id: string) => {
+      const target = servers.find((s) => s.id === id);
+      if (!target) return;
+      const targetTheater = THEATERS.find((t) => t.id === target.theaterId) ?? THEATERS[0];
+
+      setAcmiMission(null);
+      setLiveBullseye(null);
+      setActiveServerId(id);
+      setCenterLat(targetTheater.centerLat);
+      setCenterLon(targetTheater.centerLon);
+      setScaleNm(targetTheater.defaultScaleNmPerScreen);
+      setWatchZones(targetTheater.initialWatchZones);
+      setBraaPins([]);
+      setTrackRadii({});
+      setSimTimeSec(0);
+
+      if (target.kind === 'LOCAL_SIM') {
+        setTracks(targetTheater.initialTracks);
+        setSelectedTrackId(
+          targetTheater.initialTracks[2]?.id ?? targetTheater.initialTracks[0]?.id ?? null
+        );
+        setConnectionState('LOCAL');
+        setConnectionError(null);
+        setEvents((prev) => [
+          {
+            id: `srv-local-${Date.now()}`,
+            zuluTime: formatSimZulu(0),
+            severity: 'INFO',
+            message: `Switched to "${target.name}" (${targetTheater.regionLabel}).`,
+          },
+          ...prev.slice(0, 29),
+        ]);
+      } else {
+        setTracks([]);
+        setSelectedTrackId(null);
+        setConnectionState('CONNECTING');
+        setConnectionError(null);
+        setReconnectNonce((n) => n + 1);
+      }
+    },
+    [servers]
+  );
+
+  // Connect to Preselected Tacview ACMI Server via serverId-only Relay
+  useEffect(() => {
+    if (acmiMission) return;
+    if (activeServer.kind === 'LOCAL_SIM') {
+      setConnectionState('LOCAL');
+      setConnectionError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let hasCenteredLiveStream = false;
+    const controller = new AbortController();
+    const session = new StreamingAcmiSession();
+
+    const applyLiveSessionUpdate = (updatedTracks: RadarTrack[]) => {
+      setTracks(updatedTracks);
+      const be = session.getBullseye();
+      if (be) {
+        setLiveBullseye({ name: 'BULLSEYE', lat: be.lat, lon: be.lon });
+      }
+      if (!hasCenteredLiveStream && (be || updatedTracks.length > 0)) {
+        hasCenteredLiveStream = true;
+        if (be) {
+          setCenterLat(be.lat);
+          setCenterLon(be.lon);
+        } else {
+          const air = updatedTracks.filter((t) => t.domain === 'AIR');
+          const sample = air.length > 0 ? air : updatedTracks;
+          const avgLat = sample.reduce((acc, t) => acc + t.lat, 0) / sample.length;
+          const avgLon = sample.reduce((acc, t) => acc + t.lon, 0) / sample.length;
+          if (Number.isFinite(avgLat) && Number.isFinite(avgLon)) {
+            setCenterLat(avgLat);
+            setCenterLon(avgLon);
+          }
+        }
+      }
+    };
+
+    setConnectionState('CONNECTING');
+    setConnectionError(null);
+
+    (async () => {
+      try {
+        const res = await fetch('/api/tacview/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            serverId: activeServer.id,
+            clientId: getClientTabId(),
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          let errMsg = `HTTP ${res.status}`;
+          try {
+            const body = await res.json();
+            if (body?.error) errMsg = body.error;
+          } catch {
+            // ignore JSON parse error
+          }
+          throw new Error(errMsg);
+        }
+
+        if (!res.body) {
+          throw new Error('Server did not return a readable telemetry stream.');
+        }
+
+        setConnectionState('CONNECTED');
+        setConnectionError(null);
+        setEvents((prev) => [
+          {
+            id: `tacview-relay-${Date.now()}`,
+            zuluTime: formatSimZulu(0),
+            severity: 'INFO',
+            message: `Connected to "${activeServer.name}" Tacview ACMI stream.`,
+          },
+          ...prev.slice(0, 29),
+        ]);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let sseBuffer = '';
+
+        while (!cancelled) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+
+          const frames = sseBuffer.split('\n\n');
+          sseBuffer = frames.pop() ?? '';
+
+          for (const frame of frames) {
+            const lines = frame.split('\n');
+            let eventType = 'message';
+            let dataLine = '';
+            for (const line of lines) {
+              if (line.startsWith('event:')) eventType = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+            }
+            if (!dataLine) continue;
+            try {
+              const payload = JSON.parse(dataLine);
+              if (eventType === 'error' && payload?.error) {
+                throw new Error(payload.error);
+              }
+              if (payload?.chunk) {
+                const updatedTracks = session.feedChunk(payload.chunk);
+                if (updatedTracks) {
+                  applyLiveSessionUpdate(updatedTracks);
+                }
+              }
+            } catch (parseErr) {
+              if (eventType === 'error') throw parseErr;
+            }
+          }
+        }
+
+        if (!cancelled) {
+          setConnectionState('ERROR');
+          setConnectionError(`Tacview stream from "${activeServer.name}" ended.`);
+        }
+      } catch (err) {
+        if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        setConnectionState('ERROR');
+        setConnectionError(
+          err instanceof Error
+            ? err.message
+            : `Failed to connect to "${activeServer.name}".`
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce]);
+
+  // Load ACMI mission
+  const handleLoadAcmi = useCallback((mission: AcmiMission) => {
+    setAcmiMission(mission);
+    setAcmiTimeSec(0);
+    setCenterLat(mission.centerLat);
+    setCenterLon(mission.centerLon);
+    setScaleNm(140);
+    setBraaPins([]);
+    setTrackRadii({});
+    setIsPlaying(true);
+    if (mission.frames.length > 0) {
+      const initialTracks = Array.from(mission.frames[0].tracks.values());
+      setTracks(initialTracks);
+      setSelectedTrackId(initialTracks[0]?.id ?? null);
+    }
+    setEvents((prev) => [
+      {
+        id: `acmi-load-${Date.now()}`,
+        zuluTime: '00:00:00Z',
+        severity: 'INFO',
+        message: `Loaded Tacview ACMI "${mission.title}" (${mission.frames.length} frames).`,
+      },
+      ...prev.slice(0, 29),
+    ]);
+  }, []);
+
+  const handleExitAcmi = useCallback(() => {
+    setAcmiMission(null);
+    handleSelectServer(activeServer.id);
+  }, [activeServer.id, handleSelectServer]);
+
+  // Update ACMI tracks when acmiTimeSec changes
+  const applyAcmiFrameAtTime = useCallback((timeSec: number, mission: AcmiMission) => {
+    if (mission.frames.length === 0) return;
+    let chosen = mission.frames[0];
+    for (let i = 0; i < mission.frames.length; i++) {
+      if (mission.frames[i].timeSec <= timeSec) chosen = mission.frames[i];
+      else break;
+    }
+    setTracks(Array.from(chosen.tracks.values()));
+  }, []);
+
+  // Simulation & Hack Timer Loop
+  const watchZonesRef = useRef(watchZones);
+  watchZonesRef.current = watchZones;
+  const audioAlertsRef = useRef(settings.audioAlerts);
+  audioAlertsRef.current = settings.audioAlerts;
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setHackTimers((prev) =>
+        prev.map((ht) => {
+          if (!ht.running) return ht;
+          if (ht.mode === 'COUNTDOWN') {
+            const nextVal = Math.max(0, ht.elapsedOrRemainingSec - 0.25);
+            if (nextVal === 0 && ht.elapsedOrRemainingSec > 0 && audioAlertsRef.current) {
+              playGciChime('TIMER');
+            }
+            return {
+              ...ht,
+              elapsedOrRemainingSec: nextVal,
+              running: nextVal > 0,
+            };
+          }
+          return { ...ht, elapsedOrRemainingSec: ht.elapsedOrRemainingSec + 0.25 };
+        })
+      );
+
+      if (!isPlaying) return;
+
+      const dt = 0.25 * simSpeed;
+
+      if (acmiMission) {
+        setAcmiTimeSec((prevT) => {
+          const nextT = prevT + dt;
+          const wrapped = nextT > acmiMission.durationSec ? 0 : nextT;
+          applyAcmiFrameAtTime(wrapped, acmiMission);
+          return wrapped;
+        });
+        return;
+      }
+
+      if (activeServer.kind !== 'LOCAL_SIM') return;
+
+      setSimTimeSec((prevTime) => {
+        const nextTime = prevTime + dt;
+        setTracks((prevTracks) => {
+          const { nextTracks, nextWatchZones, newEvents } = stepSimulationTracks(
+            prevTracks,
+            dt,
+            nextTime,
+            watchZonesRef.current
+          );
+          setWatchZones(nextWatchZones);
+          if (newEvents.length > 0) {
+            setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
+            if (
+              audioAlertsRef.current &&
+              newEvents.some((e) => e.severity === 'CRITICAL' || e.severity === 'WARN')
+            ) {
+              playGciChime('CRITICAL');
+            }
+          }
+          return nextTracks;
+        });
+        return nextTime;
+      });
+    }, 250);
+
+    return () => clearInterval(interval);
+  }, [isPlaying, simSpeed, acmiMission, applyAcmiFrameAtTime, activeServer.kind]);
+
+  // Merge user-configured WR / TR rings onto live/sim tracks (Sneaker model)
+  const tracksWithRadii = useMemo(
+    () =>
+      tracks.map((t) => {
+        const cfg = trackRadii[t.id];
+        if (!cfg) return t;
+        return {
+          ...t,
+          warningRadiusNm: cfg.warningRadiusNm,
+          threatRadiusNm: cfg.threatRadiusNm,
+        };
+      }),
+    [tracks, trackRadii]
+  );
+
+  // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR) proximity alerts
+  const trackAlerts = useMemo<TrackProximityAlert[]>(() => {
+    const alerts: TrackProximityAlert[] = [];
+    for (const guarded of tracksWithRadii) {
+      const wr = guarded.warningRadiusNm ?? 0;
+      const tr = guarded.threatRadiusNm ?? 0;
+      if (wr <= 0 && tr <= 0) continue;
+
+      for (const other of tracksWithRadii) {
+        if (other.id === guarded.id) continue;
+        if (other.domain !== 'AIR' || other.speedKt < 25) continue;
+        if (other.coalition === 'NEUTRAL' || other.coalition === guarded.coalition) continue;
+
+        const rangeNm = distanceNm(guarded.lat, guarded.lon, other.lat, other.lon);
+        const brgTrue = bearingDeg(guarded.lat, guarded.lon, other.lat, other.lon);
+        const brg = settings.useMagnetic ? (brgTrue - theater.magneticVarDeg + 360) % 360 : brgTrue;
+
+        if (tr > 0 && rangeNm <= tr) {
+          alerts.push({
+            id: `tr:${guarded.id}:${other.id}`,
+            protectedTrackId: guarded.id,
+            protectedCallsign: guarded.callsign,
+            intruderTrackId: other.id,
+            intruderCallsign: other.callsign,
+            intruderType: other.type,
+            severity: 'THREAT',
+            rangeNm,
+            bearingDeg: brg,
+          });
+        } else if (wr > 0 && rangeNm <= wr) {
+          alerts.push({
+            id: `wr:${guarded.id}:${other.id}`,
+            protectedTrackId: guarded.id,
+            protectedCallsign: guarded.callsign,
+            intruderTrackId: other.id,
+            intruderCallsign: other.callsign,
+            intruderType: other.type,
+            severity: 'WARNING',
+            rangeNm,
+            bearingDeg: brg,
+          });
+        }
+      }
+    }
+    alerts.sort((a, b) => {
+      if (a.severity !== b.severity) return a.severity === 'THREAT' ? -1 : 1;
+      return a.rangeNm - b.rangeNm;
+    });
+    return alerts;
+  }, [tracksWithRadii, settings.useMagnetic, theater.magneticVarDeg]);
+
+  const prevAlertIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const nextIds = new Set(trackAlerts.map((a) => a.id));
+    const newlyTriggered = trackAlerts.filter((a) => !prevAlertIdsRef.current.has(a.id));
+    prevAlertIdsRef.current = nextIds;
+
+    if (newlyTriggered.length > 0) {
+      const zulu = formatSimZulu(simTimeSec);
+      const addedEvents: TacticalEvent[] = newlyTriggered.map((al) => ({
+        id: `prox-${Date.now()}-${al.id}`,
+        zuluTime: zulu,
+        severity: al.severity === 'THREAT' ? 'CRITICAL' : 'WARN',
+        message: `${al.intruderCallsign} (${al.intruderType}) entered ${al.protectedCallsign} ${
+          al.severity === 'THREAT' ? 'TR Threat' : 'WR Warning'
+        } ring (${al.rangeNm.toFixed(1)} NM)`,
+        trackId: al.intruderTrackId,
+      }));
+      setEvents((prev) => [...addedEvents, ...prev].slice(0, 40));
+      if (audioAlertsRef.current) {
+        playGciChime('CRITICAL');
+      }
+    }
+  }, [trackAlerts, simTimeSec]);
+
+  const handleUpdateTrackRadii = useCallback((trackId: string, radii: TrackRadiusConfig) => {
+    setTrackRadii((prev) => {
+      if (!radii.warningRadiusNm && !radii.threatRadiusNm) {
+        const next = { ...prev };
+        delete next[trackId];
+        return next;
+      }
+      return { ...prev, [trackId]: radii };
+    });
+  }, []);
+
+  const selectedTrack = useMemo(
+    () => tracksWithRadii.find((t) => t.id === selectedTrackId) ?? null,
+    [tracksWithRadii, selectedTrackId]
+  );
+
+  const activeBullseye = acmiMission
+    ? { name: 'ACMI BULLSEYE', lat: acmiMission.bullseyeLat, lon: acmiMission.bullseyeLon }
+    : activeServer.kind !== 'LOCAL_SIM' && liveBullseye
+    ? liveBullseye
+    : theater.bullseye;
+
+  const handleAddBraaPin = useCallback((pin: Omit<BraaPin, 'id'>) => {
+    setBraaPins((prev) => [{ ...pin, id: `braa-${Date.now()}-${Math.random()}` }, ...prev].slice(0, 8));
+  }, []);
+
+  const handleAddWatchZone = useCallback(
+    (lat: number, lon: number) => {
+      const idx = watchZones.length + 1;
+      setWatchZones((prev) => [
+        ...prev,
+        {
+          id: `wz-${Date.now()}`,
+          label: `Watch Sector ${idx}`,
+          lat,
+          lon,
+          radiusNm: 25,
+          watchCoalition: 'RED',
+          enabled: true,
+          breachedIds: [],
+        },
+      ]);
+    },
+    [watchZones.length]
+  );
+
+  const handleToggleWatchTrack = useCallback((id: string) => {
+    setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, watched: !t.watched } : t)));
+  }, []);
+
+  const handleUpdateSettings = useCallback((patch: Partial<ScopeSettings>) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const zuluDisplay = acmiMission
+    ? `T+${Math.floor(acmiTimeSec / 60)
+        .toString()
+        .padStart(2, '0')}:${Math.floor(acmiTimeSec % 60)
+        .toString()
+        .padStart(2, '0')}`
+    : formatSimZulu(simTimeSec);
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-[#070B11] text-slate-900 dark:text-slate-100">
+      <HeaderBar
+        activeView={activeView}
+        onSelectView={setActiveView}
+        onOpenImport={() => setImportOpen(true)}
+        onOpenPictureCall={() => setPictureOpen(true)}
+      />
+
+      <MissionRibbon
+        servers={servers}
+        activeServerId={activeServerId}
+        connectionState={connectionState}
+        connectionError={connectionError}
+        onSelectServer={handleSelectServer}
+        onOpenServerManager={() => setServerManagerOpen(true)}
+        onRetryConnection={() => setReconnectNonce((n) => n + 1)}
+        acmiMission={acmiMission}
+        acmiTimeSec={acmiTimeSec}
+        onSeekAcmi={(sec) => {
+          setAcmiTimeSec(sec);
+          if (acmiMission) applyAcmiFrameAtTime(sec, acmiMission);
+        }}
+        onExitAcmi={handleExitAcmi}
+        zuluTime={zuluDisplay}
+        isPlaying={isPlaying}
+        simSpeed={simSpeed}
+        onTogglePlay={() => setIsPlaying((p) => !p)}
+        onCycleSpeed={() =>
+          setSimSpeed((s) => (s === 1 ? 2 : s === 2 ? 5 : s === 5 ? 10 : 1))
+        }
+        hackTimers={hackTimers}
+        onToggleHackTimer={(id) =>
+          setHackTimers((prev) =>
+            prev.map((h) => (h.id === id ? { ...h, running: !h.running } : h))
+          )
+        }
+        onResetHackTimer={(id) =>
+          setHackTimers((prev) =>
+            prev.map((h) =>
+              h.id === id
+                ? {
+                    ...h,
+                    elapsedOrRemainingSec: h.mode === 'COUNTDOWN' ? h.initialSec : 0,
+                    running: false,
+                  }
+                : h
+            )
+          )
+        }
+        onAddHackTimer={(label, minutes) =>
+          setHackTimers((prev) => [
+            ...prev,
+            {
+              id: `ht-${Date.now()}`,
+              label,
+              mode: 'COUNTDOWN',
+              initialSec: minutes * 60,
+              elapsedOrRemainingSec: minutes * 60,
+              running: true,
+            },
+          ])
+        }
+        onRemoveHackTimer={(id) =>
+          setHackTimers((prev) => prev.filter((h) => h.id !== id))
+        }
+        settings={settings}
+        onUpdateSettings={handleUpdateSettings}
+      />
+
+      {/* Remote Server Offline Helper Banner */}
+      {!acmiMission && activeServer.kind !== 'LOCAL_SIM' && connectionState === 'ERROR' && (
+        <div className="px-4 py-1.5 bg-rose-50 dark:bg-rose-950/40 border-b border-rose-200 dark:border-rose-900/60 flex items-center justify-between gap-4 text-xs text-rose-800 dark:text-rose-200 shrink-0">
+          <span className="truncate">
+            {connectionError || `Unable to connect to ${activeServer.name}.`}
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setReconnectNonce((n) => n + 1)}
+              className="px-2.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50 font-medium"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setServerManagerOpen(true)}
+              className="px-2.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50 font-medium"
+            >
+              Server Roster
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportOpen(true)}
+              className="px-2.5 py-0.5 rounded border border-rose-300 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/50 font-medium"
+            >
+              Import .acmi
+            </button>
+            {servers.some((s) => s.id === 'srv-local-sim') && (
+              <button
+                type="button"
+                onClick={() => handleSelectServer('srv-local-sim')}
+                className="px-2.5 py-0.5 rounded bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold"
+              >
+                Switch to Local Simulation
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace */}
+      {activeView === 'SCOPE' && (
+        <main className="flex-1 flex min-h-0 overflow-hidden">
+          <LeftControlPanel
+            tracks={tracksWithRadii}
+            selectedTrackId={selectedTrackId}
+            bullseye={activeBullseye}
+            magneticVarDeg={theater.magneticVarDeg}
+            settings={settings}
+            watchZones={watchZones}
+            onSelectTrack={(id) => {
+              setSelectedTrackId(id);
+              const t = tracksWithRadii.find((tr) => tr.id === id);
+              if (t) {
+                setCenterLat(t.lat);
+                setCenterLon(t.lon);
+              }
+            }}
+            onToggleWatchTrack={handleToggleWatchTrack}
+            onUpdateSettings={handleUpdateSettings}
+            onToggleWatchZone={(id) =>
+              setWatchZones((prev) =>
+                prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
+              )
+            }
+            onDeleteWatchZone={(id) =>
+              setWatchZones((prev) => prev.filter((w) => w.id !== id))
+            }
+          />
+
+          <RadarCanvas
+            centerLat={centerLat}
+            centerLon={centerLon}
+            scaleNmPerScreen={scaleNm}
+            magneticVarDeg={theater.magneticVarDeg}
+            bullseye={activeBullseye}
+            coastlines={acmiMission ? [] : theater.coastlines}
+            ridges={acmiMission ? [] : theater.ridges}
+            airways={acmiMission ? [] : theater.airways}
+            airbases={acmiMission || activeServer.kind !== 'LOCAL_SIM' ? [] : theater.airbases}
+            watchZones={watchZones}
+            tracks={tracksWithRadii}
+            selectedTrackId={selectedTrackId}
+            braaPins={braaPins}
+            settings={settings}
+            toolMode={toolMode}
+            onToolModeChange={setToolMode}
+            onSelectTrack={setSelectedTrackId}
+            onAddBraaPin={handleAddBraaPin}
+            onAddWatchZone={handleAddWatchZone}
+            onViewportChange={(lat, lon, scale) => {
+              setCenterLat(lat);
+              setCenterLon(lon);
+              setScaleNm(scale);
+            }}
+            onResetView={() => {
+              setCenterLat(activeBullseye.lat);
+              setCenterLon(activeBullseye.lon);
+              setScaleNm(theater.defaultScaleNmPerScreen);
+            }}
+          />
+
+          <RightInspectorPanel
+            tracks={tracksWithRadii}
+            selectedTrack={selectedTrack}
+            bullseye={activeBullseye}
+            magneticVarDeg={theater.magneticVarDeg}
+            settings={settings}
+            braaPins={braaPins}
+            events={events}
+            trackAlerts={trackAlerts}
+            onAddBraaPin={handleAddBraaPin}
+            onRemoveBraaPin={(id) =>
+              setBraaPins((prev) => prev.filter((b) => b.id !== id))
+            }
+            onClearBraaPins={() => setBraaPins([])}
+            onClearEvents={() => setEvents([])}
+            onSelectTrack={setSelectedTrackId}
+            onUpdateTrackRadii={handleUpdateTrackRadii}
+          />
+        </main>
+      )}
+
+      {activeView === 'ROSTER' && (
+        <AirspaceRosterView
+          tracks={tracksWithRadii}
+          bullseye={activeBullseye}
+          magneticVarDeg={theater.magneticVarDeg}
+          settings={settings}
+          onToggleWatch={handleToggleWatchTrack}
+          onFocusTrack={(id) => {
+            const t = tracksWithRadii.find((tr) => tr.id === id);
+            if (t) {
+              setSelectedTrackId(id);
+              setCenterLat(t.lat);
+              setCenterLon(t.lon);
+              setActiveView('SCOPE');
+            }
+          }}
+        />
+      )}
+
+      {activeView === 'THREATS' && (
+        <ThreatMatrixView
+          tracks={tracksWithRadii}
+          trackAlerts={trackAlerts}
+          watchZones={watchZones}
+          magneticVarDeg={theater.magneticVarDeg}
+          settings={settings}
+          onFocusLocation={(lat, lon, trackId) => {
+            setCenterLat(lat);
+            setCenterLon(lon);
+            if (trackId) setSelectedTrackId(trackId);
+            setActiveView('SCOPE');
+          }}
+        />
+      )}
+
+      <PictureModal
+        open={pictureOpen}
+        onClose={() => setPictureOpen(false)}
+        tracks={tracksWithRadii}
+        bullseye={activeBullseye}
+        magneticVarDeg={theater.magneticVarDeg}
+        useMagnetic={settings.useMagnetic}
+      />
+
+      <AcmiImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onLoadAcmi={handleLoadAcmi}
+        onOpenServerManager={() => setServerManagerOpen(true)}
+      />
+
+      <ServerManagerModal
+        open={serverManagerOpen}
+        onClose={() => setServerManagerOpen(false)}
+        servers={servers}
+        activeServerId={activeServerId}
+        theaters={THEATERS}
+        relayPolicy={relayPolicy}
+        onSelectServer={handleSelectServer}
+      />
+    </div>
+  );
+}
