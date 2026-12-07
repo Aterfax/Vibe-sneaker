@@ -12,7 +12,7 @@ scratch pad (notes persisted in the browser only), with DDM/DMS/MGRS
 coordinate readouts, fed by:
 
 - live Tacview real-time telemetry (ACMI) streams, relayed by the server from
-  an operator-configured roster (Hoggit GAW/TNN by default),
+  an operator-configured roster (Hoggit GAW/TNN and Victor Romeo Sierra by default),
 - a built-in local simulation, or
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
   up to 256 MB — parsed locally in a background worker with progress.
