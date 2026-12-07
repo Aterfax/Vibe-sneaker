@@ -78,6 +78,7 @@ interface RadarCanvasProps {
   watchZones: WatchZone[];
   tracks: RadarTrack[];
   selectedTrackId: string | null;
+  selectedTrackIds: ReadonlySet<string>;
   selectedWatchZoneId: string | null;
   watchBubbleShape: WatchZoneShape;
   braaPins: BraaPin[];
@@ -85,7 +86,7 @@ interface RadarCanvasProps {
   toolMode: ScopeToolMode;
   onToolModeChange: (mode: ScopeToolMode) => void;
   onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
-  onSelectTrack: (trackId: string | null) => void;
+  onSelectTrack: (trackId: string | null, additive?: boolean) => void;
   onSelectWatchZone: (watchZoneId: string | null) => void;
   onAddBraaPin: (pin: Omit<BraaPin, 'id'>) => void;
   onAddWatchZone: (zone: NewWatchZoneSpec) => void;
@@ -132,6 +133,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   watchZones,
   tracks,
   selectedTrackId,
+  selectedTrackIds,
   selectedWatchZoneId,
   watchBubbleShape,
   braaPins,
@@ -553,7 +555,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           if (wr <= 0 && tr <= 0) continue;
 
           const pos = latLonToScreen(trk.lat, trk.lon);
-          const isSelected = trk.id === selectedTrackId || trk.id === hoveredTrackId;
+          const isSelected = selectedTrackIds.has(trk.id) || trk.id === hoveredTrackId;
           if (
             !circleIntersectsScreen(
               pos.x,
@@ -1039,8 +1041,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Selected / Hovered Corner Reticle
-        const isSelected = trk.id === selectedTrackId;
+        // Selected / Hovered Corner Reticle. Every selected track gets
+        // a reticle; the primary (inspector) track is amber and bolder,
+        // other selected tracks cyan.
+        const isPrimary = trk.id === selectedTrackId;
+        const isSelected = selectedTrackIds.has(trk.id);
         const isHovered = trk.id === hoveredTrackId;
         if (isSelected || isHovered) {
           const r = 14.5;
@@ -1062,10 +1067,10 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             ctx.stroke();
           };
           ctx.strokeStyle = pal.halo;
-          ctx.lineWidth = isSelected ? 3.8 : 2.8;
+          ctx.lineWidth = isPrimary ? 3.8 : isSelected ? 3.2 : 2.8;
           drawReticle();
-          ctx.strokeStyle = isSelected ? pal.braa : pal.text;
-          ctx.lineWidth = isSelected ? 2 : 1.3;
+          ctx.strokeStyle = isPrimary ? pal.braa : isSelected ? '#22D3EE' : pal.text;
+          ctx.lineWidth = isPrimary ? 2 : isSelected ? 1.6 : 1.3;
           drawReticle();
         }
         ctx.restore();
@@ -1309,6 +1314,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     watchZones,
     tracks,
     selectedTrackId,
+    selectedTrackIds,
     selectedWatchZoneId,
     hoveredTrackId,
     braaPins,
@@ -1673,8 +1679,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       panStateRef.current.active = false;
       if (wasClick) {
         const hit = findNearestTrack(sx, sy, 20);
-        onSelectTrack(hit ? hit.id : null);
-        if (!hit) {
+        const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+        onSelectTrack(hit ? hit.id : null, additive);
+        if (!hit && !additive) {
           onSelectWatchZone(null);
         }
       }

@@ -37,7 +37,15 @@ import {
   serializeOperatorState,
 } from './utils/operatorState';
 import { playGciChime } from './utils/audioAlerts';
-import { effectiveRadii, normalizeTags } from './utils/profiles';
+import {
+  addTagsToTagMap,
+  commonTags,
+  effectiveRadii,
+  effectiveTags,
+  normalizeTags,
+  normalizeTypeKey,
+  removeTagsFromTagMap,
+} from './utils/profiles';
 import { computeTrackAlerts, elapsedStepSec } from './utils/scopePerf';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
 
@@ -161,6 +169,88 @@ export default function App() {
     [activeServer.theaterId]
   );
 
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(
+    activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks[2]?.id ?? null : null
+  );
+  // Multi-selection: the set of selected tracks plus the primary
+  // (selectedTrackId, last clicked) which drives the inspector.
+  const [selectedTrackIds, setSelectedTrackIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        activeServer.kind === 'LOCAL_SIM' && theater.initialTracks[2]
+          ? [theater.initialTracks[2].id]
+          : []
+      )
+  );
+
+  const selectedTrackIdsRef = useRef(selectedTrackIds);
+  selectedTrackIdsRef.current = selectedTrackIds;
+  const selectedTrackIdRef = useRef(selectedTrackId);
+  selectedTrackIdRef.current = selectedTrackId;
+
+  const selectSingleTrack = useCallback((id: string | null) => {
+    setSelectedTrackId(id);
+    setSelectedTrackIds(id ? new Set([id]) : new Set());
+  }, []);
+
+  const clearSelection = useCallback(() => selectSingleTrack(null), [selectSingleTrack]);
+
+  /**
+   * Plain click replaces the selection; additive (Ctrl/Cmd/Shift)
+   * toggles the track in/out. Toggling off the primary promotes the
+   * most recently added remaining track.
+   */
+  const handleSelectTrack = useCallback(
+    (id: string | null, additive = false) => {
+      if (!id) {
+        if (!additive) clearSelection();
+        return;
+      }
+      if (!additive) {
+        selectSingleTrack(id);
+        return;
+      }
+      const next = new Set(selectedTrackIdsRef.current);
+      if (next.has(id)) {
+        next.delete(id);
+        if (selectedTrackIdRef.current === id) {
+          setSelectedTrackId([...next].pop() ?? null);
+        }
+      } else {
+        next.add(id);
+        setSelectedTrackId(id);
+      }
+      setSelectedTrackIds(next);
+    },
+    [clearSelection, selectSingleTrack]
+  );
+
+  /** Replace the selection with an explicit id list (select-filtered, range). */
+  const handleSelectTracks = useCallback((ids: string[], primaryId?: string) => {
+    setSelectedTrackIds(new Set(ids));
+    setSelectedTrackId(primaryId ?? ids[ids.length - 1] ?? null);
+  }, []);
+
+  // Escape clears the selection (unless typing in a field).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      clearSelection();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [clearSelection]);
+
   // Load authoritative preselected servers & filesystem whitelist policy from backend.
   // The live connection effect waits for rosterLoaded, so the placeholder
   // roster can never trigger a connection to the wrong server.
@@ -186,7 +276,7 @@ export default function App() {
             setCenterLon(resolvedTheater.centerLon);
             setScaleNm(resolvedTheater.defaultScaleNmPerScreen);
             setTracks(resolved.kind === 'LOCAL_SIM' ? resolvedTheater.initialTracks : []);
-            setSelectedTrackId(
+            selectSingleTrack(
               resolved.kind === 'LOCAL_SIM'
                 ? resolvedTheater.initialTracks[2]?.id ?? null
                 : null
@@ -212,7 +302,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [selectSingleTrack]);
 
   useEffect(() => {
     if (!rosterLoaded) return;
@@ -241,6 +331,9 @@ export default function App() {
   const [zonesByTheater, setZonesByTheater] = useState(INITIAL_OPERATOR_STATE.watchZonesByTheater);
   const [radiiByTheater, setRadiiByTheater] = useState(INITIAL_OPERATOR_STATE.trackRadiiByTheater);
   const [tagsByTheater, setTagsByTheater] = useState(INITIAL_OPERATOR_STATE.trackTagsByTheater);
+  const [typeTags, setTypeTags] = useState<Record<string, string[]>>(
+    INITIAL_OPERATOR_STATE.typeTags
+  );
   const [profiles, setProfiles] = useState<TagProfile[]>(INITIAL_OPERATOR_STATE.profiles);
   const [watchedIds, setWatchedIds] = useState<Set<string>>(seededWatchedIds);
 
@@ -287,9 +380,6 @@ export default function App() {
       });
     },
     [theater.id]
-  );
-  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(
-    activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks[2]?.id ?? null : null
   );
   const [braaPins, setBraaPins] = useState<BraaPin[]>(() =>
     activeServer.kind === 'LOCAL_SIM'
@@ -379,6 +469,7 @@ export default function App() {
       watchZonesByTheater: zonesByTheater,
       trackRadiiByTheater: radiiByTheater,
       trackTagsByTheater: tagsByTheater,
+      typeTags,
       profiles,
       watchedIds: [...watchedIds],
     };
@@ -387,7 +478,7 @@ export default function App() {
       lastSavedOperatorStateRef.current = serialized;
       saveOperatorState(state);
     }
-  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, profiles, watchedIds]);
+  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, typeTags, profiles, watchedIds]);
 
   // Real wall clock, always ticking: drives the ZULU and LOCAL clocks in
   // every mode. The MISSION clock is separate (feed/sim/recording time).
@@ -431,7 +522,7 @@ export default function App() {
 
       if (target.kind === 'LOCAL_SIM') {
         setTracks(targetTheater.initialTracks);
-        setSelectedTrackId(
+        selectSingleTrack(
           targetTheater.initialTracks[2]?.id ?? targetTheater.initialTracks[0]?.id ?? null
         );
         setConnectionState('LOCAL');
@@ -447,13 +538,13 @@ export default function App() {
         ]);
       } else {
         setTracks([]);
-        setSelectedTrackId(null);
+        selectSingleTrack(null);
         setConnectionState('CONNECTING');
         setConnectionError(null);
         setReconnectNonce((n) => n + 1);
       }
     },
-    [servers]
+    [servers, selectSingleTrack]
   );
 
   // Connect to Preselected Tacview ACMI Server via serverId-only Relay
@@ -653,7 +744,7 @@ export default function App() {
     if (mission.frames.length > 0) {
       const initialTracks = Array.from(mission.frames[0].tracks.values());
       setTracks(initialTracks);
-      setSelectedTrackId(initialTracks[0]?.id ?? null);
+      selectSingleTrack(initialTracks[0]?.id ?? null);
     }
     setEvents((prev) => [
       {
@@ -664,7 +755,7 @@ export default function App() {
       },
       ...prev.slice(0, 29),
     ]);
-  }, []);
+  }, [selectSingleTrack]);
 
   const handleExitAcmi = useCallback(() => {
     setAcmiMission(null);
@@ -788,7 +879,11 @@ export default function App() {
   const tracksWithRadii = useMemo(
     () =>
       applyWatchedIds(tracks, watchedIds).map((t) => {
-        const cfg = effectiveRadii(trackRadii[t.id], trackTags[t.id] ?? [], profiles);
+        const cfg = effectiveRadii(
+          trackRadii[t.id],
+          effectiveTags(trackTags[t.id] ?? [], t.type, typeTags),
+          profiles
+        );
         if (!cfg.warningRadiusNm && !cfg.threatRadiusNm) return t;
         return {
           ...t,
@@ -796,7 +891,7 @@ export default function App() {
           threatRadiusNm: cfg.threatRadiusNm,
         };
       }),
-    [tracks, trackRadii, trackTags, profiles, watchedIds]
+    [tracks, trackRadii, trackTags, typeTags, profiles, watchedIds]
   );
 
   // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR)
@@ -842,10 +937,119 @@ export default function App() {
     });
   }, [setTrackRadii]);
 
+  const tracksRef = useRef(tracksWithRadii);
+  tracksRef.current = tracksWithRadii;
+
   const selectedTrack = useMemo(
     () => tracksWithRadii.find((t) => t.id === selectedTrackId) ?? null,
     [tracksWithRadii, selectedTrackId]
   );
+
+  const selectedTracks = useMemo(
+    () => tracksWithRadii.filter((t) => selectedTrackIds.has(t.id)),
+    [tracksWithRadii, selectedTrackIds]
+  );
+
+  const commonSelectedTags = useMemo(
+    () =>
+      commonTags(
+        selectedTracks.map((t) => effectiveTags(trackTags[t.id] ?? [], t.type, typeTags))
+      ),
+    [selectedTracks, trackTags, typeTags]
+  );
+
+  // Prune selection entries whose tracks have disappeared.
+  useEffect(() => {
+    if (selectedTrackIds.size === 0 || tracks.length === 0) return;
+    const present = new Set(tracks.map((t) => t.id));
+    const next = new Set([...selectedTrackIds].filter((id) => present.has(id)));
+    if (next.size !== selectedTrackIds.size) {
+      setSelectedTrackIds(next);
+      if (selectedTrackId && !next.has(selectedTrackId)) {
+        setSelectedTrackId([...next].pop() ?? null);
+      }
+    }
+  }, [tracks, selectedTrackIds, selectedTrackId]);
+
+  const bulkAddTagToSelected = useCallback(
+    (tag: string) => {
+      const ids = [...selectedTrackIdsRef.current];
+      setTagsByTheater((prev) => ({
+        ...prev,
+        [theater.id]: addTagsToTagMap(prev[theater.id] ?? {}, ids, [tag]),
+      }));
+    },
+    [theater.id]
+  );
+
+  const bulkRemoveTagFromSelected = useCallback(
+    (tag: string) => {
+      const ids = [...selectedTrackIdsRef.current];
+      setTagsByTheater((prev) => ({
+        ...prev,
+        [theater.id]: removeTagsFromTagMap(prev[theater.id] ?? {}, ids, [tag]),
+      }));
+      // Common tags may come from a type rule; removing must clear those
+      // too or the chip would immediately reappear.
+      const types = [
+        ...new Set(
+          tracksRef.current
+            .filter((t) => selectedTrackIdsRef.current.has(t.id))
+            .map((t) => normalizeTypeKey(t.type))
+        ),
+      ];
+      setTypeTags((prev) => removeTagsFromTagMap(prev, types, [tag]));
+    },
+    [theater.id]
+  );
+
+  const applyProfileToSelected = useCallback(
+    (profile: TagProfile) => {
+      const ids = [...selectedTrackIdsRef.current];
+      setTagsByTheater((prev) => ({
+        ...prev,
+        [theater.id]: addTagsToTagMap(prev[theater.id] ?? {}, ids, profile.tags),
+      }));
+    },
+    [theater.id]
+  );
+
+  const bulkAddTypeTagForSelected = useCallback((tag: string) => {
+    const types = [
+      ...new Set(
+        tracksRef.current
+          .filter((t) => selectedTrackIdsRef.current.has(t.id))
+          .map((t) => normalizeTypeKey(t.type))
+      ),
+    ];
+    setTypeTags((prev) => addTagsToTagMap(prev, types, [tag]));
+  }, []);
+
+  const handleSetTypeTags = useCallback((type: string, tags: string[]) => {
+    const key = normalizeTypeKey(type);
+    const normalized = normalizeTags(tags).slice(0, 20);
+    setTypeTags((prev) => {
+      const next = { ...prev };
+      if (normalized.length === 0) delete next[key];
+      else next[key] = normalized;
+      return next;
+    });
+  }, []);
+
+  const handleRemoveTypeTag = useCallback((typeKey: string, tag: string) => {
+    setTypeTags((prev) => removeTagsFromTagMap(prev, [typeKey], [tag]));
+  }, []);
+
+  const setWatchedForSelected = useCallback((watched: boolean) => {
+    setWatchedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of selectedTrackIdsRef.current) {
+        if (watched) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  }, []);
 
   const activeBullseye = acmiMission
     ? { name: 'ACMI BULLSEYE', lat: acmiMission.bullseyeLat, lon: acmiMission.bullseyeLon }
@@ -856,9 +1060,6 @@ export default function App() {
   const handleAddBraaPin = useCallback((pin: Omit<BraaPin, 'id'>) => {
     setBraaPins((prev) => [{ ...pin, id: `braa-${Date.now()}-${Math.random()}` }, ...prev].slice(0, 8));
   }, []);
-
-  const tracksRef = useRef(tracksWithRadii);
-  tracksRef.current = tracksWithRadii;
 
   const handleAddWatchZone = useCallback(
     (spec: NewWatchZoneSpec) => {
@@ -1096,6 +1297,7 @@ export default function App() {
           <LeftControlPanel
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
+            selectedTrackIds={selectedTrackIds}
             selectedWatchZoneId={selectedWatchZoneId}
             watchBubbleShape={watchBubbleShape}
             bullseye={activeBullseye}
@@ -1103,14 +1305,20 @@ export default function App() {
             settings={settings}
             watchZones={watchZones}
             trackTags={trackTags}
+            typeTags={typeTags}
             profiles={profiles}
             onProfilesChange={setProfiles}
-            onSelectTrack={(id) => {
-              setSelectedTrackId(id);
-              const t = tracksWithRadii.find((tr) => tr.id === id);
-              if (t) {
-                setCenterLat(t.lat);
-                setCenterLon(t.lon);
+            onRemoveTypeTag={handleRemoveTypeTag}
+            onSelectTracks={handleSelectTracks}
+            onClearSelection={clearSelection}
+            onSelectTrack={(id, additive) => {
+              handleSelectTrack(id, additive);
+              if (!additive) {
+                const t = tracksWithRadii.find((tr) => tr.id === id);
+                if (t) {
+                  setCenterLat(t.lat);
+                  setCenterLon(t.lon);
+                }
               }
             }}
             onSelectWatchZone={(id) => {
@@ -1152,6 +1360,7 @@ export default function App() {
             watchZones={watchZones}
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
+            selectedTrackIds={selectedTrackIds}
             selectedWatchZoneId={selectedWatchZoneId}
             watchBubbleShape={watchBubbleShape}
             braaPins={braaPins}
@@ -1159,7 +1368,7 @@ export default function App() {
             toolMode={toolMode}
             onToolModeChange={setToolMode}
             onWatchBubbleShapeChange={setWatchBubbleShape}
-            onSelectTrack={setSelectedTrackId}
+            onSelectTrack={handleSelectTrack}
             onSelectWatchZone={setSelectedWatchZoneId}
             onAddBraaPin={handleAddBraaPin}
             onAddWatchZone={handleAddWatchZone}
@@ -1198,9 +1407,26 @@ export default function App() {
             }
             onClearBraaPins={() => setBraaPins([])}
             onClearEvents={() => setEvents([])}
-            onSelectTrack={setSelectedTrackId}
+            onSelectTrack={(id) => handleSelectTrack(id)}
             onUpdateTrackRadii={handleUpdateTrackRadii}
             selectedTrackTags={selectedTrack ? trackTags[selectedTrack.id] ?? [] : []}
+            selectedTypeTags={
+              selectedTrack ? typeTags[normalizeTypeKey(selectedTrack.type)] ?? [] : []
+            }
+            typeTrackCount={
+              selectedTrack
+                ? tracksWithRadii.filter(
+                    (t) => normalizeTypeKey(t.type) === normalizeTypeKey(selectedTrack.type)
+                  ).length
+                : 0
+            }
+            onSetTypeTags={handleSetTypeTags}
+            selectedCount={selectedTracks.length}
+            commonSelectedTags={commonSelectedTags}
+            onBulkAddTag={bulkAddTagToSelected}
+            onBulkRemoveTag={bulkRemoveTagFromSelected}
+            onApplyProfileToSelected={applyProfileToSelected}
+            onClearSelection={clearSelection}
             profiles={profiles}
             manualRadii={selectedTrack ? trackRadii[selectedTrack.id] : undefined}
             onSetTrackTags={handleSetTrackTags}
@@ -1215,11 +1441,25 @@ export default function App() {
           bullseye={activeBullseye}
           magneticVarDeg={theater.magneticVarDeg}
           settings={settings}
+          trackTags={trackTags}
+          typeTags={typeTags}
+          profiles={profiles}
+          selectedTrackIds={selectedTrackIds}
+          selectedTrackId={selectedTrackId}
+          onSelectTrack={handleSelectTrack}
+          onSelectTracks={handleSelectTracks}
+          onClearSelection={clearSelection}
+          onBulkAddTag={bulkAddTagToSelected}
+          onBulkRemoveTag={bulkRemoveTagFromSelected}
+          onApplyProfileToSelected={applyProfileToSelected}
+          onBulkAddTypeTag={bulkAddTypeTagForSelected}
+          onWatchSelected={() => setWatchedForSelected(true)}
+          onUnwatchSelected={() => setWatchedForSelected(false)}
           onToggleWatch={handleToggleWatchTrack}
           onFocusTrack={(id) => {
             const t = tracksWithRadii.find((tr) => tr.id === id);
             if (t) {
-              setSelectedTrackId(id);
+              selectSingleTrack(id);
               setCenterLat(t.lat);
               setCenterLon(t.lon);
               setActiveView('SCOPE');
@@ -1238,7 +1478,7 @@ export default function App() {
           onFocusLocation={(lat, lon, trackId) => {
             setCenterLat(lat);
             setCenterLon(lon);
-            if (trackId) setSelectedTrackId(trackId);
+            if (trackId) selectSingleTrack(trackId);
             setActiveView('SCOPE');
           }}
         />

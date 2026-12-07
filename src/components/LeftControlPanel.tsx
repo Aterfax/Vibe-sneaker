@@ -24,11 +24,12 @@ import {
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
 import { ProfileManager } from './ProfileManager';
-import { matchesTagSearch, tagSearchQuery } from '../utils/profiles';
+import { effectiveTags, matchesTagSearch, tagSearchQuery } from '../utils/profiles';
 
 interface LeftControlPanelProps {
   tracks: RadarTrack[];
   selectedTrackId: string | null;
+  selectedTrackIds: ReadonlySet<string>;
   selectedWatchZoneId: string | null;
   watchBubbleShape: WatchZoneShape;
   bullseye: { lat: number; lon: number };
@@ -36,9 +37,13 @@ interface LeftControlPanelProps {
   settings: ScopeSettings;
   watchZones: WatchZone[];
   trackTags: Record<string, string[]>;
+  typeTags: Record<string, string[]>;
   profiles: TagProfile[];
   onProfilesChange: (profiles: TagProfile[]) => void;
-  onSelectTrack: (id: string) => void;
+  onRemoveTypeTag: (typeKey: string, tag: string) => void;
+  onSelectTrack: (id: string, additive?: boolean) => void;
+  onSelectTracks: (ids: string[], primaryId?: string) => void;
+  onClearSelection: () => void;
   onSelectWatchZone: (id: string | null) => void;
   onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
   onToggleWatchTrack: (id: string) => void;
@@ -51,6 +56,7 @@ interface LeftControlPanelProps {
 export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   tracks,
   selectedTrackId,
+  selectedTrackIds,
   selectedWatchZoneId,
   watchBubbleShape,
   bullseye,
@@ -58,9 +64,13 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   settings,
   watchZones,
   trackTags,
+  typeTags,
   profiles,
   onProfilesChange,
+  onRemoveTypeTag,
   onSelectTrack,
+  onSelectTracks,
+  onClearSelection,
   onSelectWatchZone,
   onWatchBubbleShapeChange,
   onToggleWatchTrack,
@@ -82,7 +92,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
         if (domainFilter !== 'ALL' && t.domain !== domainFilter) return false;
         if (!q) return true;
         const tagQuery = tagSearchQuery(search);
-        if (tagQuery) return matchesTagSearch(trackTags[t.id] ?? [], tagQuery);
+        if (tagQuery)
+          return matchesTagSearch(effectiveTags(trackTags[t.id] ?? [], t.type, typeTags), tagQuery);
         return (
           t.callsign.toLowerCase().includes(q) ||
           t.type.toLowerCase().includes(q) ||
@@ -95,7 +106,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
         if (a.coalition !== b.coalition) return a.coalition.localeCompare(b.coalition);
         return b.altitudeFt - a.altitudeFt;
       });
-  }, [tracks, search, coalitionFilter, domainFilter, trackTags]);
+  }, [tracks, search, coalitionFilter, domainFilter, trackTags, typeTags]);
 
   const counts = useMemo(() => {
     let blue = 0;
@@ -186,6 +197,37 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 ))}
               </div>
             </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onSelectTracks(
+                    filteredTracks.map((t) => t.id),
+                    filteredTracks[0]?.id
+                  )
+                }
+                disabled={filteredTracks.length === 0}
+                className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+              >
+                Select filtered ({filteredTracks.length})
+              </button>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400" aria-live="polite">
+                {selectedTrackIds.size} selected
+              </span>
+              {selectedTrackIds.size > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearSelection}
+                  className="px-2 py-1 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+            <p className="text-[10px] text-slate-400 dark:text-slate-500">
+              Ctrl/Cmd/Shift-click or tick boxes to multi-select, then bulk-tag in the inspector.
+            </p>
           </div>
 
           {/* Track List */}
@@ -196,7 +238,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
               </div>
             ) : (
               filteredTracks.map((trk) => {
-                const isSelected = trk.id === selectedTrackId;
+                const isPrimary = trk.id === selectedTrackId;
+                const isSelected = selectedTrackIds.has(trk.id);
                 const be = computeBullseye(
                   bullseye.lat,
                   bullseye.lon,
@@ -214,23 +257,36 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 return (
                   <div
                     key={trk.id}
-                    onClick={() => onSelectTrack(trk.id)}
+                    onClick={(e) =>
+                      onSelectTrack(trk.id, e.ctrlKey || e.metaKey || e.shiftKey)
+                    }
                     role="button"
                     tabIndex={0}
+                    aria-pressed={isSelected}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onSelectTrack(trk.id);
+                        onSelectTrack(trk.id, e.ctrlKey || e.metaKey || e.shiftKey);
                       }
                     }}
                     className={`px-3 py-2.5 cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-cyan-50/80 dark:bg-cyan-950/35'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                      isPrimary
+                        ? 'bg-cyan-100/90 dark:bg-cyan-950/60 shadow-[inset_3px_0_0_#06b6d4]'
+                        : isSelected
+                          ? 'bg-cyan-50/80 dark:bg-cyan-950/35'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => onSelectTrack(trk.id, true)}
+                          aria-label={`Select ${trk.callsign}`}
+                          className="shrink-0 accent-cyan-500"
+                        />
                         <span className={`text-xs font-semibold truncate ${coalitionTone}`}>
                           {trk.callsign}
                         </span>
@@ -469,7 +525,12 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
             </div>
           </div>
 
-          <ProfileManager profiles={profiles} onProfilesChange={onProfilesChange} />
+          <ProfileManager
+            profiles={profiles}
+            onProfilesChange={onProfilesChange}
+            typeTags={typeTags}
+            onRemoveTypeTag={onRemoveTypeTag}
+          />
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between mb-2">
