@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# linesman-proxy-ranges: refresh trusted proxy CIDR ranges from the
+# configured source (file or URL), re-render Traefik config and
+# restart Traefik only if the ranges changed. Rolls back on failure.
+set -euo pipefail
+
+ROOT="${LINESMAN_ROOT:-}"
+DEPLOY_ENV="$ROOT/etc/linesman-gci/deploy.env"
+RANGES_FILE="$ROOT/etc/linesman-gci/trusted-proxy-ranges.txt"
+
+# shellcheck disable=SC1090
+. "$DEPLOY_ENV"
+
+if [ "${PROXY:-direct}" != "external" ] || [ -z "${RANGES_SOURCE:-}" ]; then
+  exit 0
+fi
+# Local-file installs record the installed copy as the source;
+# there is nothing to refresh from.
+if [ "$RANGES_SOURCE" = "$RANGES_FILE" ]; then
+  exit 0
+fi
+
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+
+case "$RANGES_SOURCE" in
+  http://* | https://*)
+    curl -fsSL --max-time 30 "$RANGES_SOURCE" -o "$tmp.raw"
+    ;;
+  *)
+    cp "$RANGES_SOURCE" "$tmp.raw"
+    ;;
+esac
+
+# Keep only plausible CIDR lines; reject anything else wholesale so a
+# compromised or broken source cannot inject config.
+grep -E '^[0-9a-fA-F:.]+/[0-9]{1,3}$' "$tmp.raw" >"$tmp" || true
+rm -f "$tmp.raw"
+if [ ! -s "$tmp" ]; then
+  echo "linesman-proxy-ranges: no valid CIDR ranges from source" >&2
+  exit 1
+fi
+if cmp -s "$tmp" "$RANGES_FILE" 2>/dev/null; then
+  exit 0
+fi
+
+cp "$RANGES_FILE" "$RANGES_FILE.bak" 2>/dev/null || true
+install -m 0644 "$tmp" "$RANGES_FILE"
+if ! "$ROOT/usr/local/sbin/linesman-render" ||
+  ! systemctl restart traefik.service; then
+  echo "linesman-proxy-ranges: apply failed, rolling back" >&2
+  if [ -f "$RANGES_FILE.bak" ]; then
+    mv "$RANGES_FILE.bak" "$RANGES_FILE"
+    "$ROOT/usr/local/sbin/linesman-render" || true
+    systemctl restart traefik.service || true
+  fi
+  exit 1
+fi
+rm -f "$RANGES_FILE.bak"

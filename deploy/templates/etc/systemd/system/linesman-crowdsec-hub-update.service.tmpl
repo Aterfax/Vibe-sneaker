@@ -1,0 +1,9 @@
+[Unit]
+Description=Update CrowdSec hub content (Linesman GCI stack)
+After=crowdsec.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman exec linesman-crowdsec cscli hub update
+ExecStart=/usr/bin/podman exec linesman-crowdsec cscli hub upgrade
+ExecStart=/usr/bin/systemctl restart crowdsec.service

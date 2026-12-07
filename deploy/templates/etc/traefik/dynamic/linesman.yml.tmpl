@@ -1,0 +1,57 @@
+# Managed by linesman-deploy. Edit via deploy/templates and re-run install.
+http:
+  routers:
+    linesman:
+      rule: "Host(`@DOMAIN@`)"
+      entryPoints:
+        - websecure
+      service: linesman
+      middlewares:
+        - crowdsec-bouncer
+        - security-headers
+      tls:
+        certResolver: letsencrypt
+        options: default
+
+  services:
+    linesman:
+      loadBalancer:
+        servers:
+          - url: "http://172.30.0.12:3000"
+        healthCheck:
+          path: /api/health
+          interval: 30s
+          timeout: 5s
+
+  middlewares:
+    crowdsec-bouncer:
+      plugin:
+        crowdsec-bouncer:
+          enabled: true
+          crowdsecMode: stream
+          crowdsecLapiScheme: http
+          crowdsecLapiHost: 172.30.0.11:8080
+          crowdsecLapiKeyFile: /etc/traefik/secrets/crowdsec-lapi-key
+          crowdsecAppsecEnabled: true
+          crowdsecAppsecHost: 172.30.0.11:7422
+          crowdsecAppsecFailureBlock: true
+          crowdsecAppsecUnreachableBlock: @APPSEC_UNREACHABLE_BLOCK@
+          crowdsecUpdateIntervalSeconds: 60
+          crowdsecUpdateMaxFailure: 5
+          streamStartupBlock: false
+          remediationStatusCode: 403
+@BOUNCER_TRUSTED_IPS@
+@BOUNCER_CLIENT_IP@
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: no-referrer
+        permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12

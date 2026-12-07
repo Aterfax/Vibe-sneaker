@@ -1,0 +1,23 @@
+[Unit]
+Description=Linesman GCI
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=ghcr.io/aterfax/linesman-gci:@IMAGE_TAG@
+ContainerName=linesman-gci
+Network=edge.network
+IP=172.30.0.12
+EnvironmentFile=/etc/linesman-gci/linesman.env
+PodmanArgs=--memory=320m --memory-swap=320m --pids-limit=256 --tmpfs /tmp
+DropCapability=ALL
+NoNewPrivileges=true
+ReadOnly=true
+AutoUpdate=@AUTO_UPDATE@
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

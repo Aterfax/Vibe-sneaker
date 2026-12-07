@@ -56,6 +56,24 @@ jobs:
         if: matrix.node == 24
         run: npm audit --audit-level=high
 
+  deploy:
+    name: Deployment script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Shellcheck deployment scripts
+        run: |
+          shellcheck deploy/install.sh deploy/tests/run.sh \
+            deploy/templates/usr/local/sbin/*.tmpl
+
+      - name: Deployment render + stubbed install/uninstall tests
+        run: ./deploy/tests/run.sh
+
   e2e:
     name: End-to-end tests (Playwright, Node 24)
     runs-on: ubuntu-latest

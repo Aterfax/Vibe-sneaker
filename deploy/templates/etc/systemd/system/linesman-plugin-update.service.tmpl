@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Traefik CrowdSec bouncer plugin (Linesman GCI stack)
+After=traefik.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/linesman-plugin-update

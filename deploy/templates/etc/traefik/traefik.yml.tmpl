@@ -1,0 +1,72 @@
+# Managed by linesman-deploy. Edit via deploy/templates and re-run install.
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+entryPoints:
+  web:
+    address: ":80"
+@TRUSTED_IPS_WEB@
+    http:
+      aliasHeadersStrategy: delete
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+  websecure:
+    address: ":443"
+@TRUSTED_IPS_WEBSECURE@
+    http:
+      aliasHeadersStrategy: delete
+    transport:
+      respondingTimeouts:
+        readTimeout: 0s
+        writeTimeout: 0s
+        idleTimeout: 0s
+
+serversTransport:
+  forwardingTimeouts:
+    dialTimeout: 30s
+    responseHeaderTimeout: 0s
+    idleConnTimeout: 0s
+
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "@ACME_EMAIL@"
+      storage: /var/lib/traefik/acme/acme.json
+@ACME_CA_SERVER@
+      httpChallenge:
+        entryPoint: web
+
+accessLog:
+  filePath: /var/log/traefik/access.log
+  format: json
+  fields:
+    headers:
+      names:
+        User-Agent: keep
+        X-Forwarded-For: keep
+@ACCESS_LOG_CLIENT_IP@
+
+log:
+  level: INFO
+
+api:
+  dashboard: false
+  insecure: false
+
+ping:
+  entryPoint: web
+
+experimental:
+  plugins:
+    crowdsec-bouncer:
+      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      version: "@PLUGIN_VERSION@"
