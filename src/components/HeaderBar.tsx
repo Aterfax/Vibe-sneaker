@@ -1,7 +1,7 @@
 import React from 'react';
 import { GraduationCap, NotebookPen, Radio } from 'lucide-react';
 
-export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS';
+export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS' | 'EXPLORER';
 
 interface HeaderBarProps {
   activeView: ActiveWorkspaceView;
@@ -67,6 +67,17 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           }`}
         >
           Threat Matrix
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectView('EXPLORER')}
+          className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeView === 'EXPLORER'
+              ? 'border-cyan-500 text-slate-900 dark:text-white'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          Map Explorer
         </button>
         <button
           type="button"

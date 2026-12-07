@@ -13,6 +13,7 @@ export type TourStepId =
   | 'inspector'
   | 'roster'
   | 'threats'
+  | 'explorer'
   | 'actions'
   | 'import'
   | 'finish';
@@ -87,6 +88,12 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Threat Matrix',
     body: 'Each hostile with its nearest friendly unit, BRAA bearing and range, aspect and closure — plus active warning/threat-ring alerts and watch-bubble status, so you can see what needs a call first.',
     target: 'threats',
+  },
+  {
+    id: 'explorer',
+    title: 'Map Explorer',
+    body: 'Browse any of the 11 DCS theatres as static map data — airbases, bullseye and watch zones with no live objects. Switch theatre independently of your feed, search or click an airbase for its elevation, runway heading, coordinates and bullseye BRAA. Exploring never disturbs the operational picture.',
+    target: 'explorer',
   },
   {
     id: 'actions',

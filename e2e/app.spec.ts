@@ -400,7 +400,7 @@ test.describe('Linesman GCI end to end', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Welcome to Linesman GCI' })).toBeVisible();
-    await expect(dialog.getByText('1 / 13')).toBeVisible();
+    await expect(dialog.getByText('1 / 14')).toBeVisible();
 
     // Step through to Layers: the tour switches view and panel tab itself.
     for (let i = 0; i < 6; i++) {
@@ -420,6 +420,11 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByRole('heading', { name: 'Threat Matrix', exact: true })).toBeVisible();
     await expect(page.getByText('REDFOR Unit Proximity Matrix')).toBeVisible();
 
+    // Next step is the Map Explorer, shown in its own view.
+    await dialog.getByRole('button', { name: /Next/ }).click();
+    await expect(dialog.getByRole('heading', { name: 'Map Explorer', exact: true })).toBeVisible();
+    await expect(page.getByLabel('Explorer theatre')).toBeVisible();
+
     for (let i = 0; i < 3; i++) {
       await dialog.getByRole('button', { name: /Next/ }).click();
     }
@@ -438,6 +443,59 @@ test.describe('Linesman GCI end to end', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toBeHidden();
     await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
+  });
+  test('map explorer browses theatres and airbases without touching the feed', async ({
+    page,
+  }) => {
+    const streamRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes('/api/tacview/stream')) streamRequests.push(req.url());
+    });
+    await gotoLocalSim(page);
+    await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Map Explorer' }).click();
+    await expect(page.getByRole('heading', { name: 'Map Explorer' })).toBeVisible();
+    await expect(
+      page.getByRole('application', { name: /Map explorer/ })
+    ).toBeVisible();
+    // No scope tools in the read-only explorer.
+    await expect(page.getByRole('button', { name: /BRAA Vector/ })).toBeHidden();
+
+    // Switch theatre independently of the feed (Local Sim is Caucasus).
+    const theatreSelect = page.getByLabel('Explorer theatre');
+    await theatreSelect.selectOption('syria');
+    await expect(page.getByText(/Airbases \(62 of 62\)/)).toBeVisible();
+
+    // Search + list selection shows airbase details.
+    await page.getByLabel('Search airbases').fill('Akrotiri');
+    await expect(page.getByText(/Airbases \(1 of 62\)/)).toBeVisible();
+    await page.getByRole('button', { name: /RAF Akrotiri/ }).click();
+    const details = page.getByLabel('Airbase details');
+    await expect(details).toBeVisible();
+    await expect(details.getByText('LCRA')).toBeVisible();
+    await expect(details.getByText('BLUE')).toBeVisible();
+    await expect(details.getByText(/76 ft/)).toBeVisible();
+    await expect(details.getByText(/284°/)).toBeVisible();
+    await expect(details.getByText(/Bullseye BRAA/)).toBeVisible();
+
+    // Another theatre, then Escape clears the selection.
+    await theatreSelect.selectOption('caucasus');
+    await expect(page.getByText(/Airbases \(21 of 21\)/)).toBeVisible();
+    await page.getByRole('button', { name: /Batumi/ }).click();
+    await expect(page.getByLabel('Airbase details').getByText('UGSB')).toBeVisible();
+    await page.getByRole('application', { name: /Map explorer/ }).click({
+      position: { x: 5, y: 5 },
+    });
+    await expect(page.getByLabel('Airbase details')).toBeHidden();
+
+    // Back to the scope: feed, theatre and contacts untouched, and the
+    // explorer never opened a stream connection.
+    await page.getByRole('button', { name: 'Radar Scope' }).click();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await expect(page.getByLabel('Target Server')).toHaveValue('srv-local-sim');
+    await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
+    expect(streamRequests).toEqual([]);
   });
 });
 

@@ -41,6 +41,7 @@ import {
   mercYToLat,
 } from '../utils/mapLayers';
 import { formatCoordinates } from '../utils/coords';
+import { nearestAirbase } from '../utils/airbase';
 import {
   chooseScaleBar,
   circleIntersectsScreen,
@@ -93,6 +94,13 @@ interface RadarCanvasProps {
   onUpdateWatchZone: (id: string, patch: Partial<WatchZone>) => void;
   onViewportChange: (centerLat: number, centerLon: number, scaleNm: number) => void;
   onResetView: () => void;
+  /**
+   * Map Explorer mode: static theatre browsing. No BRAA/watch-zone tools
+   * or editing; clicks select airbases instead of tracks.
+   */
+  explorerMode?: boolean;
+  selectedAirbaseId?: string | null;
+  onSelectAirbase?: (airbaseId: string | null) => void;
 }
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -148,6 +156,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   onUpdateWatchZone,
   onViewportChange,
   onResetView,
+  explorerMode = false,
+  selectedAirbaseId = null,
+  onSelectAirbase,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -157,6 +168,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     lon: bullseye.lon,
   });
   const [hoveredTrackId, setHoveredTrackId] = useState<string | null>(null);
+  const [hoveredAirbaseId, setHoveredAirbaseId] = useState<string | null>(null);
 
   const viewportRef = useRef({ centerLat, centerLon, scaleNmPerScreen });
   viewportRef.current = { centerLat, centerLon, scaleNmPerScreen };
@@ -870,6 +882,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
           drawHaloText(`${ab.icao} ${ab.name}`, ap.x + 12, ap.y + 3, pal.text, pal.halo);
           ctx.restore();
+
+          if (explorerMode && ab.id === selectedAirbaseId) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(ap.x, ap.y, 15, 0, Math.PI * 2);
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#f59e0b';
+            ctx.stroke();
+            ctx.restore();
+          }
         }
       }
 
@@ -1324,6 +1346,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     pixelsPerNm,
     dragBraa,
     dragWatchCreate,
+    explorerMode,
+    selectedAirbaseId,
   ]);
 
   // Zoom keeping the geo point under (sx, sy) fixed on screen. factor < 1
@@ -1443,8 +1467,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     }
     if (activePointersRef.current.size > 2) return;
 
-    // Right-click OR BRAA tool mode starts a BRAA line
-    if (e.button === 2 || (e.button === 0 && toolMode === 'BRAA')) {
+    // Right-click OR BRAA tool mode starts a BRAA line (scope only)
+    if (!explorerMode && (e.button === 2 || (e.button === 0 && toolMode === 'BRAA'))) {
       e.currentTarget.setPointerCapture(e.pointerId);
       const snapFrom = findNearestTrack(sx, sy, 24);
       const state: DragBraaState = {
@@ -1459,7 +1483,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
-    if (e.button === 0 && toolMode === 'WATCH_ZONE') {
+    if (!explorerMode && e.button === 0 && toolMode === 'WATCH_ZONE') {
       e.currentTarget.setPointerCapture(e.pointerId);
       const state: DragWatchCreateState = {
         shape: watchBubbleShape,
@@ -1475,7 +1499,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     }
 
     if (e.button === 0) {
-      const nearestTrk = findNearestTrack(sx, sy, 14);
+      const nearestTrk = explorerMode ? undefined : findNearestTrack(sx, sy, 14);
       if (!nearestTrk) {
         const handleHit = findWatchZoneHandle(sx, sy);
         if (handleHit) {
@@ -1518,8 +1542,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
-    const nearest = findNearestTrack(sx, sy, 20);
-    setHoveredTrackId(nearest ? nearest.id : null);
+    if (explorerMode) {
+      const nearAb = settings.showAirbases
+        ? nearestAirbase(airbases, sx, sy, latLonToScreen, 20)
+        : undefined;
+      setHoveredAirbaseId(nearAb ? nearAb.id : null);
+    } else {
+      const nearest = findNearestTrack(sx, sy, 20);
+      setHoveredTrackId(nearest ? nearest.id : null);
+    }
 
     if (dragBraaRef.current) {
       const snapTo = findNearestTrack(sx, sy, 24);
@@ -1677,7 +1708,12 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     if (panStateRef.current.active) {
       const wasClick = !panStateRef.current.moved;
       panStateRef.current.active = false;
-      if (wasClick) {
+      if (wasClick && explorerMode) {
+        const hit = settings.showAirbases
+          ? nearestAirbase(airbases, sx, sy, latLonToScreen, 20)
+          : undefined;
+        onSelectAirbase?.(hit ? hit.id : null);
+      } else if (wasClick) {
         const hit = findNearestTrack(sx, sy, 20);
         const additive = e.ctrlKey || e.metaKey || e.shiftKey;
         onSelectTrack(hit ? hit.id : null, additive);
@@ -1745,7 +1781,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      data-tour="scope"
+      data-tour={explorerMode ? 'explorer' : 'scope'}
       className={`relative flex-1 h-full overflow-hidden select-none ${
         isLightHud ? 'bg-slate-100' : 'bg-[#070B11]'
       }`}
@@ -1754,7 +1790,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         ref={canvasRef}
         tabIndex={0}
         role="application"
-        aria-label="Tactical radar scope. Arrow keys pan, plus and minus zoom, zero recentres on bullseye."
+        aria-label={
+          explorerMode
+            ? 'Map explorer. Arrow keys pan, plus and minus zoom, zero recentres on bullseye. Click an airbase for details.'
+            : 'Tactical radar scope. Arrow keys pan, plus and minus zoom, zero recentres on bullseye.'
+        }
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1763,15 +1803,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         onContextMenu={(e) => e.preventDefault()}
         style={{ touchAction: 'none' }}
         className={`w-full h-full block ${
-          toolMode === 'BRAA' || toolMode === 'WATCH_ZONE'
+          !explorerMode && (toolMode === 'BRAA' || toolMode === 'WATCH_ZONE')
             ? 'cursor-crosshair'
-            : hoveredTrackId
+            : hoveredTrackId || hoveredAirbaseId
             ? 'cursor-pointer'
             : 'cursor-grab active:cursor-grabbing'
         }`}
       />
 
-      {/* Top-Left Scope Tool Overlay */}
+      {/* Top-Left Scope Tool Overlay (scope only; explorer is read-only) */}
+      {!explorerMode && (
       <div data-tour="scope-tools" className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
         <div
           className={`flex items-center p-1 rounded-md border shadow-sm ${
@@ -1883,6 +1924,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             : 'Right-drag for instant BRAA · Scroll zooms to cursor'}
         </div>
       </div>
+      )}
 
       {/* Top-Right Zoom & Center Controls */}
       <div
