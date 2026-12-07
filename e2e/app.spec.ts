@@ -67,6 +67,12 @@ test.describe('Linesman GCI end to end', () => {
     // Default selected contact is populated in the inspector.
     await expect(page.getByText('Viper 1-1').first()).toBeVisible();
     await expect(page.getByText('Active BRAA Vectors')).toBeVisible();
+    // Three clocks: real Zulu, browser-local and mission time.
+    await expect(page.getByText('ZULU', { exact: true })).toBeVisible();
+    await expect(page.getByText('LOCAL', { exact: true })).toBeVisible();
+    await expect(page.getByText('MISSION', { exact: true })).toBeVisible();
+    // Local Simulation mission clock starts at 14:00Z.
+    await expect(page.getByText(/^14:\d{2}:\d{2}Z$/).first()).toBeVisible();
   });
 
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {

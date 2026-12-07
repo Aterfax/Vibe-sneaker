@@ -27,7 +27,7 @@ import {
   WatchZoneShape,
 } from './types/gci';
 import { StreamingAcmiSession } from './utils/acmiParser';
-import { formatAcmiZulu, formatUtcZulu, nowUtcZulu } from './utils/clock';
+import { formatAcmiZulu, formatLocalTime, formatUtcZulu, nowUtcZulu } from './utils/clock';
 import {
   applyWatchedIds,
   loadOperatorState,
@@ -361,15 +361,20 @@ export default function App() {
     }
   }, [settings, zonesByTheater, radiiByTheater, watchedIds]);
 
-  // Real UTC clock for live telemetry mode (sim/ACMI modes have their own).
-  const [utcNow, setUtcNow] = useState<Date>(() => new Date());
-  const isLiveMode = !acmiMission && activeServer.kind !== 'LOCAL_SIM';
+  // Real wall clock, always ticking: drives the ZULU and LOCAL clocks in
+  // every mode. The MISSION clock is separate (feed/sim/recording time).
+  const [wallNow, setWallNow] = useState<Date>(() => new Date());
   useEffect(() => {
-    if (!isLiveMode) return;
-    setUtcNow(new Date());
-    const interval = setInterval(() => setUtcNow(new Date()), 1000);
+    const interval = setInterval(() => setWallNow(new Date()), 1000);
     return () => clearInterval(interval);
-  }, [isLiveMode]);
+  }, []);
+
+  // Mission clock from the live Tacview feed (reference time + frame
+  // offset). Null until the first frame arrives or after disconnect.
+  const [liveMissionClock, setLiveMissionClock] = useState<{
+    referenceTimeIso: string;
+    elapsedSec: number;
+  } | null>(null);
 
   const currentEventZulu = useCallback((): string => {
     if (acmiMission) return formatAcmiZulu(acmiMission.referenceTimeIso, acmiTimeSec);
@@ -386,6 +391,7 @@ export default function App() {
 
       setAcmiMission(null);
       setLiveBullseye(null);
+      setLiveMissionClock(null);
       setActiveServerId(id);
       setCenterLat(targetTheater.centerLat);
       setCenterLon(targetTheater.centerLon);
@@ -446,6 +452,7 @@ export default function App() {
 
     const applyLiveSessionUpdate = (updatedTracks: RadarTrack[]) => {
       setTracks(updatedTracks);
+      setLiveMissionClock(session.getMissionClock());
       const { nextWatchZones, newEvents } = evaluateWatchZones(
         updatedTracks,
         watchZonesRef.current,
@@ -585,9 +592,11 @@ export default function App() {
         if (!cancelled) {
           setConnectionState('ERROR');
           setConnectionError(`Tacview stream from "${activeServer.name}" ended.`);
+          setLiveMissionClock(null);
         }
       } catch (err) {
         if (cancelled || (err instanceof Error && err.name === 'AbortError')) return;
+        setLiveMissionClock(null);
         setConnectionState('ERROR');
         setConnectionError(
           err instanceof Error
@@ -884,15 +893,18 @@ export default function App() {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const zuluDisplay = acmiMission
-    ? `T+${Math.floor(acmiTimeSec / 60)
-        .toString()
-        .padStart(2, '0')}:${Math.floor(acmiTimeSec % 60)
-        .toString()
-        .padStart(2, '0')}`
+  // Three clocks: real Zulu, browser-local, and mission time. Mission
+  // time is the recording/sim clock, or the live feed's reference time
+  // plus frame offset (which lags real time on a delayed feed).
+  const zuluDisplay = formatUtcZulu(wallNow);
+  const localDisplay = formatLocalTime(wallNow);
+  const missionDisplay = acmiMission
+    ? formatAcmiZulu(acmiMission.referenceTimeIso, acmiTimeSec)
     : activeServer.kind === 'LOCAL_SIM'
       ? formatSimZulu(simTimeSec)
-      : formatUtcZulu(utcNow);
+      : liveMissionClock
+        ? formatAcmiZulu(liveMissionClock.referenceTimeIso, liveMissionClock.elapsedSec)
+        : '--:--:--';
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-[#070B11] text-slate-900 dark:text-slate-100">
@@ -919,6 +931,8 @@ export default function App() {
         }}
         onExitAcmi={handleExitAcmi}
         zuluTime={zuluDisplay}
+        localTime={localDisplay}
+        missionTime={missionDisplay}
         isPlaying={isPlaying}
         simSpeed={simSpeed}
         onTogglePlay={() => setIsPlaying((p) => !p)}
