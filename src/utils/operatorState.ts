@@ -5,7 +5,7 @@ import {
   TrackRadiusConfig,
   WatchZone,
 } from '../types/gci';
-import { normalizeTags } from './profiles';
+import { normalizeTags, normalizeTypeKey } from './profiles';
 
 /**
  * Durable operator state: scope settings, watch zones and WR/TR rings kept
@@ -20,6 +20,8 @@ export interface OperatorState {
   watchZonesByTheater: Record<string, WatchZone[]>;
   trackRadiiByTheater: Record<string, Record<string, TrackRadiusConfig>>;
   trackTagsByTheater: Record<string, Record<string, string[]>>;
+  /** Type tags keyed by normalised type name; global, not per theatre. */
+  typeTags: Record<string, string[]>;
   profiles: TagProfile[];
   watchedIds: string[];
 }
@@ -33,6 +35,7 @@ const MAX_RADII_PER_THEATER = 2000;
 const MAX_TAGGED_TRACKS_PER_THEATER = 2000;
 const MAX_TAGS_PER_TRACK = 20;
 const MAX_PROFILES = 50;
+const MAX_TAGGED_TYPES = 500;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -197,6 +200,24 @@ function sanitizeTagsByTheater(
   return out;
 }
 
+function sanitizeTypeTags(raw: unknown): Record<string, string[]> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, string[]> = {};
+  for (const [type, tags] of Object.entries(raw)) {
+    if (Object.keys(out).length >= MAX_TAGGED_TYPES) break;
+    if (!Array.isArray(tags)) continue;
+    const key = normalizeTypeKey(type);
+    if (!key) continue;
+    const normalized = normalizeTags(
+      tags.filter((t): t is string => typeof t === 'string')
+    ).slice(0, MAX_TAGS_PER_TRACK);
+    if (normalized.length === 0) continue;
+    // Merge rather than overwrite if two stored keys normalise alike.
+    out[key] = normalizeTags([...(out[key] ?? []), ...normalized]).slice(0, MAX_TAGS_PER_TRACK);
+  }
+  return out;
+}
+
 function sanitizeProfiles(raw: unknown): TagProfile[] {
   if (!Array.isArray(raw)) return [];
   const out: TagProfile[] = [];
@@ -230,6 +251,7 @@ export function emptyOperatorState(defaults: ScopeSettings): OperatorState {
     watchZonesByTheater: {},
     trackRadiiByTheater: {},
     trackTagsByTheater: {},
+    typeTags: {},
     profiles: [],
     watchedIds: [],
   };
@@ -252,6 +274,7 @@ export function loadOperatorState(
       watchZonesByTheater: sanitizeZonesByTheater(parsed.watchZonesByTheater),
       trackRadiiByTheater: sanitizeRadiiByTheater(parsed.trackRadiiByTheater),
       trackTagsByTheater: sanitizeTagsByTheater(parsed.trackTagsByTheater),
+      typeTags: sanitizeTypeTags(parsed.typeTags),
       profiles: sanitizeProfiles(parsed.profiles),
       watchedIds: Array.isArray(parsed.watchedIds)
         ? parsed.watchedIds
@@ -280,6 +303,7 @@ export function serializeOperatorState(state: OperatorState): string {
     watchZonesByTheater: zones,
     trackRadiiByTheater: state.trackRadiiByTheater,
     trackTagsByTheater: state.trackTagsByTheater,
+    typeTags: state.typeTags,
     profiles: state.profiles.slice(0, MAX_PROFILES),
     watchedIds: state.watchedIds.slice(0, MAX_WATCHED_IDS),
   });

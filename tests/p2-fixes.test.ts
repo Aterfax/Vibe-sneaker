@@ -33,11 +33,17 @@ import {
 import { sanitizeSettings } from '../src/utils/operatorState.ts';
 import { THEATERS } from '../src/data/theaters/index.ts';
 import {
+  addTagsToTagMap,
+  commonTags,
   effectiveRadii,
+  effectiveTags,
   matchesTagSearch,
   normalizeTags,
+  normalizeTypeKey,
   profileRadiiForTags,
+  removeTagsFromTagMap,
   tagSearchQuery,
+  typeTagsFor,
 } from '../src/utils/profiles.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
@@ -417,5 +423,47 @@ describe('tags and profiles', () => {
     assert.equal(tagSearchQuery('@'), null);
     assert.ok(matchesTagSearch(['cap'], 'cap'));
     assert.ok(!matchesTagSearch(['tanker'], 'cap'));
+  });
+
+  test('type keys normalise case and whitespace', () => {
+    assert.equal(normalizeTypeKey('  F-16CM   Block 50 '), 'f-16cm block 50');
+    assert.equal(normalizeTypeKey('Su-27S Flanker-B'), 'su-27s flanker-b');
+    assert.equal(normalizeTypeKey('   '), '');
+  });
+
+  test('effective tags union track and type tags', () => {
+    const typeTags = { 'f-16cm block 50': ['cap', 'escort'] };
+    assert.deepEqual(typeTagsFor('F-16CM Block 50', typeTags), ['cap', 'escort']);
+    assert.deepEqual(typeTagsFor('A-10C II', typeTags), []);
+    assert.deepEqual(effectiveTags(['cap', 'vip'], 'F-16CM Block 50', typeTags), [
+      'cap',
+      'vip',
+      'escort',
+    ]);
+    // Type tags drive profile radii and @tag search like track tags.
+    assert.deepEqual(
+      profileRadiiForTags(effectiveTags([], 'F-16CM Block 50', typeTags), profiles),
+      { warningRadiusNm: 40, threatRadiusNm: 20 }
+    );
+    assert.ok(
+      matchesTagSearch(effectiveTags([], 'F-16CM Block 50', typeTags), 'escort')
+    );
+  });
+
+  test('bulk tag-map add/remove is pure and drops empty entries', () => {
+    const map = { a: ['cap'], b: ['tanker'] };
+    const added = addTagsToTagMap(map, ['a', 'c'], [' Escort ', 'cap']);
+    assert.deepEqual(added, { a: ['cap', 'escort'], b: ['tanker'], c: ['escort', 'cap'] });
+    assert.deepEqual(map, { a: ['cap'], b: ['tanker'] }); // input untouched
+    const removed = removeTagsFromTagMap(added, ['a', 'b', 'c'], ['cap', 'tanker']);
+    assert.deepEqual(removed, { a: ['escort'], c: ['escort'] });
+    assert.deepEqual(addTagsToTagMap(map, ['a'], []), map);
+    assert.deepEqual(removeTagsFromTagMap(map, ['a'], []), map);
+  });
+
+  test('common tags are the intersection across a selection', () => {
+    assert.deepEqual(commonTags([['cap', 'escort'], ['escort', 'cap'], ['cap']]), ['cap']);
+    assert.deepEqual(commonTags([['cap'], []]), []);
+    assert.deepEqual(commonTags([]), []);
   });
 });

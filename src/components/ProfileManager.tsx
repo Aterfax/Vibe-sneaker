@@ -6,6 +6,8 @@ import { normalizeTags } from '../utils/profiles';
 interface ProfileManagerProps {
   profiles: TagProfile[];
   onProfilesChange: (profiles: TagProfile[]) => void;
+  typeTags: Record<string, string[]>;
+  onRemoveTypeTag: (typeKey: string, tag: string) => void;
 }
 
 /**
@@ -16,6 +18,8 @@ interface ProfileManagerProps {
 export const ProfileManager: React.FC<ProfileManagerProps> = ({
   profiles,
   onProfilesChange,
+  typeTags,
+  onRemoveTypeTag,
 }) => {
   const [name, setName] = useState('');
   const [tagsText, setTagsText] = useState('');
@@ -124,6 +128,50 @@ export const ProfileManager: React.FC<ProfileManagerProps> = ({
           </div>
         </div>
       </div>
+
+      <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mt-4 mb-2">
+        Type Tag Rules ({Object.keys(typeTags).length})
+      </h3>
+      {Object.keys(typeTags).length === 0 ? (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          None yet. Tag a whole aircraft/vehicle type from the inspector
+          (&ldquo;Type tags&rdquo;) or the roster bulk bar; every track of
+          that type then carries the tag.
+        </p>
+      ) : (
+        <div className="space-y-1.5">
+          {Object.entries(typeTags)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([typeKey, tags]) => (
+              <div
+                key={typeKey}
+                className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-800 text-xs"
+              >
+                <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                  {typeKey}
+                </div>
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-cyan-300 dark:border-cyan-700 text-[11px] font-mono text-cyan-700 dark:text-cyan-300"
+                    >
+                      @{tag}
+                      <button
+                        type="button"
+                        onClick={() => onRemoveTypeTag(typeKey, tag)}
+                        aria-label={`Remove type tag ${tag} from ${typeKey}`}
+                        className="text-cyan-400 hover:text-rose-500"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
     </div>
   );
 };

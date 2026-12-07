@@ -164,6 +164,52 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByText('Profile rings: WR 40 NM TR 20 NM')).toBeVisible();
   });
 
+  test('roster multi-select bulk-tags tracks and type tags apply by airframe', async ({
+    page,
+  }) => {
+    await gotoLocalSim(page);
+    // CAP profile so the type tag visibly drives profile rings.
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await page.getByLabel('Profile name').fill('CAP');
+    await page.getByLabel('Profile tags').fill('cap');
+    await page.getByLabel('Profile warning radius NM').fill('40');
+    await page.getByLabel('Profile threat radius NM').fill('20');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByText('@cap · WR 40 · TR 20')).toBeVisible();
+
+    // Roster: tick both Vipers and bulk-tag them.
+    await page.getByRole('button', { name: 'Airspace Roster' }).click();
+    await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
+    await page.getByLabel('Select Viper 1-1').check();
+    await page.getByLabel('Select Viper 1-2').check();
+    await expect(page.getByText('2 selected')).toBeVisible();
+    await page.getByLabel('Bulk add tag').fill('cap');
+    await page.getByLabel('Bulk add tag').press('Enter');
+    const viperRow = page.getByRole('row').filter({ hasText: 'Viper 1-2' });
+    await expect(viperRow.getByText('@cap')).toBeVisible();
+
+    // Type-tag the Hornet's airframe from the bulk bar.
+    await page.getByRole('button', { name: 'Clear selection' }).click();
+    await page.getByLabel('Select Hornet 2-1').check();
+    await page.getByLabel('Bulk add tag').fill('cap');
+    await page.getByRole('button', { name: 'Tag type', exact: true }).click();
+    const hornetRow = page.getByRole('row').filter({ hasText: 'Hornet 2-1' });
+    await expect(hornetRow.getByText('@cap')).toBeVisible();
+
+    // @tag search on the scope finds bulk-tagged and type-tagged tracks.
+    await page.getByRole('button', { name: 'Radar Scope' }).click();
+    await page.getByPlaceholder(/Filter unit/).fill('@cap');
+    await expect(page.getByText(/Viper 1-1/).first()).toBeVisible();
+    await expect(page.getByText(/Viper 1-2/).first()).toBeVisible();
+    await expect(page.getByText(/Hornet 2-1/).first()).toBeVisible();
+    await expect(page.getByText(/Hawg 3-1/)).toBeHidden();
+
+    // Selecting the Hornet shows the type tag and profile rings.
+    await page.getByText(/Hornet 2-1/).first().click();
+    await expect(page.getByText(/Type tags — all F\/A-18C Lot 20/)).toBeVisible();
+    await expect(page.getByText('Profile rings: WR 40 NM TR 20 NM')).toBeVisible();
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();

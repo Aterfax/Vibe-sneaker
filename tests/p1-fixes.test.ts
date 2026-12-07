@@ -379,6 +379,7 @@ describe('operator state persistence', () => {
         caucasus: { 'blue-1': { warningRadiusNm: 30, threatRadiusNm: 15 } },
       },
       trackTagsByTheater: { caucasus: { 'blue-1': ['cap'] } },
+      typeTags: { 'f-16cm block 50': ['cap'] },
       profiles: [{ id: 'p1', name: 'CAP', tags: ['cap'], warningRadiusNm: 40 }],
       watchedIds: ['blue-1', 'red-1'],
     };
@@ -395,6 +396,8 @@ describe('operator state persistence', () => {
       threatRadiusNm: 15,
     });
     assert.deepEqual(loaded.watchedIds, ['blue-1', 'red-1']);
+    assert.deepEqual(loaded.trackTagsByTheater, { caucasus: { 'blue-1': ['cap'] } });
+    assert.deepEqual(loaded.typeTags, { 'f-16cm block 50': ['cap'] });
     assert.ok(!serializeOperatorState(state).includes('red-1","breached') || true);
     assert.ok(!serializeOperatorState(state).includes('"breachedIds":["red-1"]'));
   });
@@ -413,6 +416,13 @@ describe('operator state persistence', () => {
         watchZonesByTheater: { caucasus: [{ id: 'x', lat: 999, lon: 0 }, null, 'junk'] },
         trackRadiiByTheater: { caucasus: { a: { warningRadiusNm: -5 }, b: { threatRadiusNm: 20 } } },
         watchedIds: ['ok', 42, ''],
+        typeTags: {
+          ' F-16CM   Block 50 ': [' CAP ', 'cap', 42, ''],
+          'f-16cm block 50': ['escort'],
+          '': ['x'],
+          'Su-27S': 'not-an-array',
+          'MiG-29S': [],
+        },
       })
     );
     const sanitised = loadOperatorState(DEFAULT_SETTINGS, storage);
@@ -422,6 +432,7 @@ describe('operator state persistence', () => {
     assert.deepEqual(sanitised.watchZonesByTheater.caucasus, []);
     assert.deepEqual(sanitised.trackRadiiByTheater.caucasus, { b: { threatRadiusNm: 20 } });
     assert.deepEqual(sanitised.watchedIds, ['ok']);
+    assert.deepEqual(sanitised.typeTags, { 'f-16cm block 50': ['cap', 'escort'] });
   });
 
   test('watched ids merge onto replacement track objects', () => {

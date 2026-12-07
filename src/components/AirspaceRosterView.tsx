@@ -1,6 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { ArrowUpDown, Download, Eye, LocateFixed } from 'lucide-react';
-import { Coalition, RadarTrack, ScopeSettings } from '../types/gci';
+import { Coalition, RadarTrack, ScopeSettings, TagProfile, TrackDomain } from '../types/gci';
 import {
   computeBullseye,
   formatAltitude,
@@ -9,43 +9,126 @@ import {
 } from '../utils/geo';
 import { formatCoordinates } from '../utils/coords';
 import { buildCsv } from '../utils/csv';
+import {
+  commonTags,
+  effectiveTags,
+  matchesTagSearch,
+  normalizeTypeKey,
+  tagSearchQuery,
+  typeTagsFor,
+} from '../utils/profiles';
+import { BulkTagBar } from './BulkTagBar';
 
 interface AirspaceRosterViewProps {
   tracks: RadarTrack[];
   bullseye: { lat: number; lon: number };
   magneticVarDeg: number;
   settings: ScopeSettings;
+  trackTags: Record<string, string[]>;
+  typeTags: Record<string, string[]>;
+  profiles: TagProfile[];
+  selectedTrackIds: ReadonlySet<string>;
+  selectedTrackId: string | null;
+  onSelectTrack: (trackId: string | null, additive?: boolean) => void;
+  onSelectTracks: (ids: string[], primaryId?: string) => void;
+  onClearSelection: () => void;
+  onBulkAddTag: (tag: string) => void;
+  onBulkRemoveTag: (tag: string) => void;
+  onApplyProfileToSelected: (profile: TagProfile) => void;
+  onBulkAddTypeTag: (tag: string) => void;
+  onWatchSelected: () => void;
+  onUnwatchSelected: () => void;
   onFocusTrack: (trackId: string) => void;
   onToggleWatch: (trackId: string) => void;
 }
 
 type SortField = 'callsign' | 'coalition' | 'altitudeFt' | 'speedKt' | 'beRange';
+type TagFilter = 'ALL' | 'TAGGED' | 'UNTAGGED';
+
+const selectClass =
+  'px-2 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-cyan-500';
 
 export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
   tracks,
   bullseye,
   magneticVarDeg,
   settings,
+  trackTags,
+  typeTags,
+  profiles,
+  selectedTrackIds,
+  selectedTrackId,
+  onSelectTrack,
+  onSelectTracks,
+  onClearSelection,
+  onBulkAddTag,
+  onBulkRemoveTag,
+  onApplyProfileToSelected,
+  onBulkAddTypeTag,
+  onWatchSelected,
+  onUnwatchSelected,
   onFocusTrack,
   onToggleWatch,
 }) => {
   const [sortField, setSortField] = useState<SortField>('coalition');
   const [sortAsc, setSortAsc] = useState(true);
   const [coalitionFilter, setCoalitionFilter] = useState<Coalition | 'ALL'>('ALL');
+  const [search, setSearch] = useState('');
+  const [domainFilter, setDomainFilter] = useState<TrackDomain | 'ALL'>('ALL');
+  const [typeFilter, setTypeFilter] = useState<string>('ALL');
+  const [tagFilter, setTagFilter] = useState<TagFilter>('ALL');
+  const [watchedOnly, setWatchedOnly] = useState(false);
+  // Anchor row (index into the filtered rows) for shift-click ranges.
+  const anchorIndexRef = useRef<number | null>(null);
+
+  const typeOptions = useMemo(() => {
+    const counts = new Map<string, { label: string; count: number }>();
+    for (const t of tracks) {
+      const key = normalizeTypeKey(t.type);
+      const entry = counts.get(key);
+      if (entry) entry.count += 1;
+      else counts.set(key, { label: t.type, count: 1 });
+    }
+    return [...counts.entries()]
+      .map(([key, v]) => ({ key, ...v }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [tracks]);
 
   const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const tagQuery = tagSearchQuery(search);
     const mapped = tracks
-      .filter((t) => coalitionFilter === 'ALL' || t.coalition === coalitionFilter)
-      .map((t) => {
-        const be = computeBullseye(
+      .map((t) => ({
+        track: t,
+        ownTags: trackTags[t.id] ?? [],
+        fromType: typeTagsFor(t.type, typeTags),
+        tags: effectiveTags(trackTags[t.id] ?? [], t.type, typeTags),
+      }))
+      .filter(({ track: t, tags }) => {
+        if (coalitionFilter !== 'ALL' && t.coalition !== coalitionFilter) return false;
+        if (domainFilter !== 'ALL' && t.domain !== domainFilter) return false;
+        if (typeFilter !== 'ALL' && normalizeTypeKey(t.type) !== typeFilter) return false;
+        if (tagFilter === 'TAGGED' && tags.length === 0) return false;
+        if (tagFilter === 'UNTAGGED' && tags.length > 0) return false;
+        if (watchedOnly && !t.watched) return false;
+        if (!q) return true;
+        if (tagQuery) return matchesTagSearch(tags, tagQuery);
+        return (
+          t.callsign.toLowerCase().includes(q) ||
+          t.type.toLowerCase().includes(q) ||
+          (t.pilot?.toLowerCase().includes(q) ?? false)
+        );
+      })
+      .map((row) => ({
+        ...row,
+        be: computeBullseye(
           bullseye.lat,
           bullseye.lon,
-          t.lat,
-          t.lon,
+          row.track.lat,
+          row.track.lon,
           settings.useMagnetic ? magneticVarDeg : 0
-        );
-        return { track: t, be };
-      });
+        ),
+      }));
 
     mapped.sort((a, b) => {
       let cmp = 0;
@@ -58,7 +141,42 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
     });
 
     return mapped;
-  }, [tracks, coalitionFilter, bullseye, magneticVarDeg, settings.useMagnetic, sortField, sortAsc]);
+  }, [
+    tracks,
+    trackTags,
+    typeTags,
+    coalitionFilter,
+    domainFilter,
+    typeFilter,
+    tagFilter,
+    watchedOnly,
+    search,
+    bullseye,
+    magneticVarDeg,
+    settings.useMagnetic,
+    sortField,
+    sortAsc,
+  ]);
+
+  const selectedTracks = useMemo(
+    () => tracks.filter((t) => selectedTrackIds.has(t.id)),
+    [tracks, selectedTrackIds]
+  );
+  const commonSelectedTags = useMemo(
+    () =>
+      commonTags(
+        selectedTracks.map((t) => effectiveTags(trackTags[t.id] ?? [], t.type, typeTags))
+      ),
+    [selectedTracks, trackTags, typeTags]
+  );
+  const selectedTypeCount = useMemo(
+    () => new Set(selectedTracks.map((t) => normalizeTypeKey(t.type))).size,
+    [selectedTracks]
+  );
+
+  const allFilteredSelected =
+    rows.length > 0 && rows.every(({ track }) => selectedTrackIds.has(track.id));
+  const someFilteredSelected = rows.some(({ track }) => selectedTrackIds.has(track.id));
 
   const handleSort = (field: SortField) => {
     if (sortField === field) setSortAsc(!sortAsc);
@@ -68,16 +186,46 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
     }
   };
 
+  /** Shift-click: add the whole anchor..index range to the selection. */
+  const selectRange = (index: number) => {
+    const anchor = anchorIndexRef.current ?? index;
+    const [from, to] = anchor <= index ? [anchor, index] : [index, anchor];
+    const rangeIds = rows.slice(from, to + 1).map(({ track }) => track.id);
+    const merged = [...new Set([...selectedTrackIds, ...rangeIds])];
+    onSelectTracks(merged, rows[index]?.track.id);
+  };
+
+  const handleCheckboxClick = (e: React.MouseEvent, index: number, trackId: string) => {
+    e.stopPropagation();
+    if (e.shiftKey && anchorIndexRef.current !== null) {
+      selectRange(index);
+    } else {
+      onSelectTrack(trackId, true);
+      anchorIndexRef.current = index;
+    }
+  };
+
+  const handleRowClick = (e: React.MouseEvent, index: number, trackId: string) => {
+    if ((e.target as HTMLElement).closest('button, input, select, a')) return;
+    if (e.shiftKey && anchorIndexRef.current !== null) {
+      selectRange(index);
+      return;
+    }
+    onSelectTrack(trackId, e.ctrlKey || e.metaKey);
+    anchorIndexRef.current = index;
+  };
+
   const handleExportCsv = () => {
-    const header = ['Callsign', 'Coalition', 'Domain', 'Role', 'Airframe', 'Alt_ft', 'Speed_kt', 'Heading_deg', 'Bullseye', 'Lat', 'Lon'];
+    const header = ['Callsign', 'Coalition', 'Domain', 'Role', 'Airframe', 'Tags', 'Alt_ft', 'Speed_kt', 'Heading_deg', 'Bullseye', 'Lat', 'Lon'];
     const csv = buildCsv(
       header,
-      rows.map(({ track, be }) => [
+      rows.map(({ track, be, tags }) => [
         track.callsign,
         track.coalition,
         track.domain,
         track.role,
         track.type,
+        tags.join(';'),
         Math.round(track.altitudeFt),
         Math.round(track.speedKt),
         Math.round(track.headingDeg) % 360,
@@ -104,7 +252,9 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
               Airspace Contact Roster
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Live tactical flight board across all tracked air, sea, and emitter contacts.
+              Live tactical flight board. Tick boxes or Ctrl/Shift-click to
+              multi-select, then bulk-tag below. Showing {rows.length} of{' '}
+              {tracks.length} contacts.
             </p>
           </div>
 
@@ -137,10 +287,113 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] overflow-hidden">
+        {/* Filters */}
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search callsign, type, pilot, @tag..."
+            aria-label="Roster search"
+            className="px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500 w-64"
+          />
+          <select
+            value={domainFilter}
+            onChange={(e) => setDomainFilter(e.target.value as TrackDomain | 'ALL')}
+            aria-label="Domain filter"
+            className={selectClass}
+          >
+            <option value="ALL">All domains</option>
+            <option value="AIR">Air</option>
+            <option value="SEA">Sea</option>
+            <option value="GROUND">Ground</option>
+          </select>
+          <select
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Type filter"
+            className={selectClass}
+          >
+            <option value="ALL">All types</option>
+            {typeOptions.map(({ key, label, count }) => (
+              <option key={key} value={key}>
+                {label} ({count})
+              </option>
+            ))}
+          </select>
+          <select
+            value={tagFilter}
+            onChange={(e) => setTagFilter(e.target.value as TagFilter)}
+            aria-label="Tag filter"
+            className={selectClass}
+          >
+            <option value="ALL">Tagged + untagged</option>
+            <option value="TAGGED">Tagged only</option>
+            <option value="UNTAGGED">Untagged only</option>
+          </select>
+          <label className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={watchedOnly}
+              onChange={(e) => setWatchedOnly(e.target.checked)}
+              aria-label="Watched only"
+              className="accent-amber-500"
+            />
+            Watched only
+          </label>
+        </div>
+
+        {/* Bulk bar */}
+        {selectedTrackIds.size >= 1 && (
+          <div className="rounded-lg border border-cyan-200 dark:border-cyan-900 bg-cyan-50/70 dark:bg-cyan-950/25 px-3 py-2">
+            <BulkTagBar
+              selectedCount={selectedTracks.length}
+              commonTags={commonSelectedTags}
+              profiles={profiles}
+              onAddTag={onBulkAddTag}
+              onRemoveTag={onBulkRemoveTag}
+              onApplyProfile={onApplyProfileToSelected}
+              onClearSelection={onClearSelection}
+              onAddTypeTag={onBulkAddTypeTag}
+              typeCount={selectedTypeCount}
+              onWatchSelected={onWatchSelected}
+              onUnwatchSelected={onUnwatchSelected}
+            />
+          </div>
+        )}
+
+        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50">
+                <th className="py-2.5 px-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = someFilteredSelected && !allFilteredSelected;
+                    }}
+                    onChange={() => {
+                      if (allFilteredSelected) {
+                        const filtered = new Set(rows.map(({ track }) => track.id));
+                        const remaining = [...selectedTrackIds].filter(
+                          (id) => !filtered.has(id)
+                        );
+                        onSelectTracks(remaining, remaining[remaining.length - 1]);
+                      } else {
+                        const merged = [
+                          ...new Set([
+                            ...selectedTrackIds,
+                            ...rows.map(({ track }) => track.id),
+                          ]),
+                        ];
+                        onSelectTracks(merged, rows[0]?.track.id);
+                      }
+                    }}
+                    aria-label="Select all filtered"
+                    className="accent-cyan-500"
+                  />
+                </th>
                 <th className="py-2.5 px-4">
                   <button type="button" onClick={() => handleSort('callsign')} className="flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Callsign</span>
@@ -154,6 +407,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                   </button>
                 </th>
                 <th className="py-2.5 px-3">Airframe / Platform</th>
+                <th className="py-2.5 px-3">Tags</th>
                 <th className="py-2.5 px-3 text-right">
                   <button type="button" onClick={() => handleSort('altitudeFt')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Altitude</span>
@@ -178,8 +432,38 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
-              {rows.map(({ track, be }) => (
-                <tr key={track.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/40 transition-colors">
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={11} className="py-6 px-4 text-center text-slate-500 dark:text-slate-400">
+                    No contacts match the current filters.
+                  </td>
+                </tr>
+              )}
+              {rows.map(({ track, be, ownTags, fromType, tags }, index) => {
+                const isSelected = selectedTrackIds.has(track.id);
+                const isPrimary = track.id === selectedTrackId;
+                return (
+                <tr
+                  key={track.id}
+                  onClick={(e) => handleRowClick(e, index, track.id)}
+                  className={`cursor-pointer transition-colors ${
+                    isPrimary
+                      ? 'bg-cyan-100/80 dark:bg-cyan-950/50'
+                      : isSelected
+                        ? 'bg-cyan-50/80 dark:bg-cyan-950/30'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/40'
+                  }`}
+                >
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onClick={(e) => handleCheckboxClick(e, index, track.id)}
+                      onChange={() => undefined}
+                      aria-label={`Select ${track.callsign}`}
+                      className="accent-cyan-500"
+                    />
+                  </td>
                   <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
                     {track.callsign}
                   </td>
@@ -203,6 +487,30 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                     <span className="text-slate-600 dark:text-slate-400">{track.role}</span>
                   </td>
                   <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">{track.type}</td>
+                  <td className="py-2.5 px-3">
+                    <div className="flex flex-wrap gap-1">
+                      {tags.map((tag) => {
+                        const typeDerived = !ownTags.includes(tag) && fromType.includes(tag);
+                        return (
+                          <span
+                            key={tag}
+                            title={
+                              typeDerived
+                                ? `Type tag: every ${track.type} carries @${tag}`
+                                : `Tag on this track`
+                            }
+                            className={
+                              typeDerived
+                                ? 'px-1.5 py-0.5 rounded border border-dashed border-cyan-300 dark:border-cyan-700 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
+                                : 'px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 border border-cyan-200 dark:border-cyan-800 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
+                            }
+                          >
+                            @{tag}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
                     {track.domain === 'SEA'
                       ? 'SURF'
@@ -236,6 +544,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                             : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                         }`}
                         title="Toggle Watch"
+                        aria-label={`Toggle watch ${track.callsign}`}
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
@@ -250,7 +559,8 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

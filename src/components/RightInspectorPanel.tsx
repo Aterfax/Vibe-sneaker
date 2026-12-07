@@ -29,7 +29,8 @@ import {
   formatSpeed,
 } from '../utils/geo';
 import { formatCoordinates, formatDDM, formatDMS, formatMGRS } from '../utils/coords';
-import { normalizeTag, profileRadiiForTags } from '../utils/profiles';
+import { normalizeTag, normalizeTags, profileRadiiForTags } from '../utils/profiles';
+import { BulkTagBar } from './BulkTagBar';
 
 interface RightInspectorPanelProps {
   tracks: RadarTrack[];
@@ -47,6 +48,15 @@ interface RightInspectorPanelProps {
   onSelectTrack: (id: string) => void;
   onUpdateTrackRadii: (trackId: string, radii: TrackRadiusConfig) => void;
   selectedTrackTags: string[];
+  selectedTypeTags: string[];
+  typeTrackCount: number;
+  onSetTypeTags: (type: string, tags: string[]) => void;
+  selectedCount: number;
+  commonSelectedTags: string[];
+  onBulkAddTag: (tag: string) => void;
+  onBulkRemoveTag: (tag: string) => void;
+  onApplyProfileToSelected: (profile: TagProfile) => void;
+  onClearSelection: () => void;
   profiles: TagProfile[];
   manualRadii?: TrackRadiusConfig;
   onSetTrackTags: (trackId: string, tags: string[]) => void;
@@ -68,12 +78,22 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   onSelectTrack,
   onUpdateTrackRadii,
   selectedTrackTags,
+  selectedTypeTags,
+  typeTrackCount,
+  onSetTypeTags,
+  selectedCount,
+  commonSelectedTags,
+  onBulkAddTag,
+  onBulkRemoveTag,
+  onApplyProfileToSelected,
+  onClearSelection,
   profiles,
   manualRadii,
   onSetTrackTags,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState('');
+  const [typeTagInput, setTypeTagInput] = useState('');
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -145,6 +165,27 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
 
   return (
     <aside className="flex w-72 xl:w-[340px] max-w-[85vw] h-full flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-y-auto">
+      {/* Bulk tagging for a multi-selection */}
+      {selectedCount > 1 && (
+        <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-cyan-50/60 dark:bg-cyan-950/20">
+          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+            Bulk tag selection
+          </div>
+          <BulkTagBar
+            selectedCount={selectedCount}
+            commonTags={commonSelectedTags}
+            profiles={profiles}
+            onAddTag={onBulkAddTag}
+            onRemoveTag={onBulkRemoveTag}
+            onApplyProfile={onApplyProfileToSelected}
+            onClearSelection={onClearSelection}
+          />
+          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1.5">
+            Inspector below shows the primary (last clicked) track.
+          </p>
+        </div>
+      )}
+
       {/* Section 1: Selected Contact Telemetry */}
       <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
         {selectedTrack ? (
@@ -311,8 +352,35 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   className="w-28 px-1.5 py-0.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-cyan-500"
                 />
               </div>
+              {profiles.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Apply profile:
+                  </span>
+                  {profiles.map((profile) => (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      onClick={() =>
+                        onSetTrackTags(selectedTrack.id, [
+                          ...selectedTrackTags,
+                          ...profile.tags,
+                        ])
+                      }
+                      aria-label={`Apply profile ${profile.name} to ${selectedTrack.callsign}`}
+                      title={`Add ${profile.tags.map((t) => `@${t}`).join(' ') || 'no tags'}`}
+                      className="px-2 py-0.5 text-[11px] font-medium rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      {profile.name}
+                    </button>
+                  ))}
+                </div>
+              )}
               {(() => {
-                const fromProfile = profileRadiiForTags(selectedTrackTags, profiles);
+                const fromProfile = profileRadiiForTags(
+                  normalizeTags([...selectedTrackTags, ...selectedTypeTags]),
+                  profiles
+                );
                 if (!fromProfile.warningRadiusNm && !fromProfile.threatRadiusNm) return null;
                 return (
                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
@@ -323,6 +391,57 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   </div>
                 );
               })()}
+            </div>
+
+            {/* Type tags: apply to every track of this type, present and future */}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                Type tags — all {selectedTrack.type}
+                {typeTrackCount > 0 ? ` (${typeTrackCount} present)` : ''}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {selectedTypeTags.map((tag) => (
+                  <span
+                    key={tag}
+                    title={`Type tag: every ${selectedTrack.type} carries @${tag}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-dashed border-cyan-300 dark:border-cyan-700 text-[11px] font-mono text-cyan-700 dark:text-cyan-300"
+                  >
+                    @{tag}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetTypeTags(
+                          selectedTrack.type,
+                          selectedTypeTags.filter((t) => t !== tag)
+                        )
+                      }
+                      aria-label={`Remove type tag ${tag}`}
+                      className="text-cyan-400 hover:text-rose-500"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <input
+                  value={typeTagInput}
+                  onChange={(e) => setTypeTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      const tag = normalizeTag(typeTagInput);
+                      if (tag) onSetTypeTags(selectedTrack.type, [...selectedTypeTags, tag]);
+                      setTypeTagInput('');
+                    }
+                  }}
+                  placeholder="tag type + Enter"
+                  aria-label="Add type tag"
+                  className="w-32 px-1.5 py-0.5 text-[11px] font-mono rounded border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                Dashed tags come from the type rule and drive profile rings and @tag search
+                for every {selectedTrack.type}.
+              </p>
             </div>
 
             {/* Per-Track Warning / Threat Rings (WR / TR) */}

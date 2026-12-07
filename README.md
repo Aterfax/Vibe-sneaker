@@ -9,7 +9,11 @@ Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,
 threat/warning rings, watch zones, a threat matrix and an operator
 scratch pad (notes persisted in the browser only), with DDM/DMS/MGRS
-coordinate readouts, fed by:
+coordinate readouts. Tracks can be multi-selected (Ctrl/Cmd/Shift-click
+on the scope, contacts list or roster, checkboxes and shift-click ranges
+in the roster) and bulk-tagged; tags can also be applied to a whole
+aircraft/vehicle type, and tag profiles turn tags into default
+warning/threat rings (search contacts with `@tag`). It is fed by:
 
 - live Tacview real-time telemetry (ACMI) streams, relayed by the server from
   an operator-configured roster (Hoggit GAW/TNN and Victor Romeo Sierra by default),
