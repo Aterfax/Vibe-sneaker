@@ -27,6 +27,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # Nothing here pushes via git; do not leave the token in
+          # .git/config where later steps (npm scripts, tests) can read it.
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -60,6 +64,10 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # Nothing here pushes via git; do not leave the token in
+          # .git/config where later steps (npm scripts, tests) can read it.
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

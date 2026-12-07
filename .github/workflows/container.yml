@@ -7,24 +7,120 @@ name: Container image
   pull_request:
   workflow_dispatch:
 
-# Publishing to GHCR needs packages:write; everything else is read-only.
-# Pull requests build the image but never log in or push.
+# Least privilege by default. Only the publish job (never pull requests)
+# additionally receives packages: write, at job level below.
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: container-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  image:
-    name: Build and publish container image
+  # Pull requests only verify the image builds. This job has a read-only
+  # token, never logs in to the registry and never pushes.
+  build:
+    name: Build container image (pull request, no publish)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # Do not leave the token in .git/config for later steps.
+          persist-credentials: false
+
+      - name: Set up QEMU (arm64 builds)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/linesman-gci
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,format=short
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      # Keep platforms/tags/cache in sync with the publish job below.
+      - name: Build image (no push)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # Publish gate: the image is only published if lint, unit/integration
+  # tests, the production build and the dependency audit all pass on the
+  # exact commit being published. (The CI workflow runs the same checks
+  # plus e2e, but publishing must not race ahead of it.)
+  test:
+    name: Lint, test, build and audit (publish gate)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          # No package-manager cache in this workflow: it feeds the
+          # publish job, and cache-poisoning surface is not worth the
+          # seconds saved.
+          package-manager-cache: false
+
+      - name: Install dependencies (reproducible, from lockfile)
+        run: npm ci
+
+      - name: Lint (strict TypeScript)
+        run: npm run lint
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Dependency audit
+        run: npm audit --audit-level=high
+
+  publish:
+    name: Build and publish container image
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The only job in either workflow with a write-capable token.
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          # Especially here: the packages:write token must not sit in
+          # .git/config while build steps run.
+          persist-credentials: false
 
       - name: Set up QEMU (arm64 builds)
         uses: docker/setup-qemu-action@v3
@@ -33,7 +129,6 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -53,13 +148,14 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
 
       # Multi-arch so the same image runs on x86 hosts and ARM hosts such
-      # as Oracle Cloud Ampere instances.
-      - name: Build image (publish except on pull requests)
+      # as Oracle Cloud Ampere instances. Keep platforms/tags/cache in
+      # sync with the pull-request build job above.
+      - name: Build and publish image
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
