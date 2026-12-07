@@ -407,7 +407,7 @@ export function parseAcmiText(
       }
       const { domain, role } = mapDomainAndRole(ent.type, ent.name);
       const prevTrack = lastCommittedTracks.get(id);
-      const history = prevTrack ? [...prevTrack.history.slice(-24)] : [];
+      const history = prevTrack ? [...prevTrack.history.slice(-59)] : [];
       history.push({
         lat: ent.lat,
         lon: ent.lon,

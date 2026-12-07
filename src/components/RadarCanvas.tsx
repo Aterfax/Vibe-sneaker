@@ -898,12 +898,14 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         const color =
           trk.coalition === 'BLUE' ? pal.blue : trk.coalition === 'RED' ? pal.red : pal.neutral;
 
-        // Trails
-        if (settings.showTrails && trk.history.length > 1) {
-          for (let i = 0; i < trk.history.length; i++) {
-            const hp = latLonToScreen(trk.history[i].lat, trk.history[i].lon);
+        // Trails (most recent `trailLength` history points)
+        const trail =
+          settings.trailLength > 0 ? trk.history.slice(-settings.trailLength) : [];
+        if (settings.showTrails && trail.length > 1) {
+          for (let i = 0; i < trail.length; i++) {
+            const hp = latLonToScreen(trail[i].lat, trail[i].lon);
             if (!isPointOnScreen(hp.x, hp.y, size.width, size.height, 10)) continue;
-            const alpha = ((i + 1) / trk.history.length) * 0.7;
+            const alpha = ((i + 1) / trail.length) * 0.7;
             ctx.fillStyle = pal.halo;
             ctx.globalAlpha = alpha;
             ctx.fillRect(hp.x - 1.8, hp.y - 1.8, 3.6, 3.6);
@@ -915,8 +917,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
         if (!trackOnScreen) continue;
 
-        // Velocity Leader Line with contrast halo
-        if (trk.speedKt > 10) {
+        // Velocity leader + APP-6 symbol (icon toggle; watched/selected
+        // rings below stay visible so selection feedback never vanishes)
+        if (settings.showTrackIcons && trk.speedKt > 10) {
           const hdgRad = (trk.headingDeg - 90) * DEG_TO_RAD;
           const leaderPx = Math.min(38, Math.max(12, trk.speedKt / 16));
           const lx = pos.x + Math.cos(hdgRad) * leaderPx;
@@ -939,6 +942,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
         // APP-6 / MIL-STD-2525 BLUFOR (Blue Circle) vs REDFOR (Red Diamond) vs Neutral (Green Square)
         ctx.save();
+        if (settings.showTrackIcons) {
         ctx.lineJoin = 'round';
         const traceSymbol = () => {
           if (trk.domain === 'GROUND') {
@@ -1022,6 +1026,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             ctx.arc(pos.x, pos.y, 2, 0, Math.PI * 2);
             ctx.fill();
           }
+        }
+
         }
 
         // Watched indicator ring
@@ -1108,7 +1114,12 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           });
         };
 
-        if (trk.domain === 'GROUND' && !isSelected && !isHovered) {
+        // Label toggle hides data blocks except for the selected/hovered
+        // track, so the operator never loses the track they are working.
+        const showLabel = settings.showTrackLabels || isSelected || isHovered;
+        if (!showLabel) {
+          // no data block
+        } else if (trk.domain === 'GROUND' && !isSelected && !isHovered) {
           if (settings.dataBlockDensity !== 'MINIMAL') {
             const w = measure(trk.callsign) + 4;
             pushLabel(w, 14, (x, y) => {
