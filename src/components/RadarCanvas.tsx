@@ -27,7 +27,6 @@ import {
   distanceNm,
   formatAltitudeShort,
   formatBearing,
-  formatCoords,
   formatDistance,
   getWatchZoneRectCorners,
   normalizeAngle,
@@ -41,6 +40,7 @@ import {
   mercXToLon,
   mercYToLat,
 } from '../utils/mapLayers';
+import { formatCoordinates } from '../utils/coords';
 import {
   chooseScaleBar,
   circleIntersectsScreen,
@@ -1917,7 +1917,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             : 'bg-slate-900/90 border-slate-700/80 text-slate-200'
         }`}
       >
-        <span>{formatCoords(cursorGeo.lat, cursorGeo.lon)}</span>
+        <span>{formatCoordinates(cursorGeo.lat, cursorGeo.lon, settings.coordinateFormat)}</span>
         <span className={isLightHud ? 'text-slate-300' : 'text-slate-600'}>|</span>
         <div className="flex items-center gap-2">
           <div

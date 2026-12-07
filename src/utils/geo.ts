@@ -1,3 +1,4 @@
+import { formatDDM } from './coords';
 import { BraaTelemetry, GeoPoint, RadarTrack, UnitSystem, WatchZone } from '../types/gci';
 
 const EARTH_RADIUS_NM = 3440.065;
@@ -309,24 +310,8 @@ export function isPointInWatchZone(wz: WatchZone, lat: number, lon: number): boo
   return dist <= wz.radiusNm;
 }
 
-function degreesMinutes(absValue: number): { deg: number; min: string } {
-  // Round total minutes first so 41.9999999 carries into degrees instead of
-  // formatting as the invalid 41°60.00'.
-  const totalMinutes = Math.round(absValue * 60 * 100) / 100;
-  const deg = Math.floor(totalMinutes / 60);
-  const min = totalMinutes - deg * 60;
-  return { deg, min: min.toFixed(2).padStart(5, '0') };
-}
-
 export function formatCoords(lat: number, lon: number): string {
-  const latHem = lat >= 0 ? 'N' : 'S';
-  const normalizedLon = normalizeLongitude(lon);
-  const lonHem = normalizedLon >= 0 ? 'E' : 'W';
-  const latDm = degreesMinutes(Math.min(90, Math.abs(lat)));
-  const lonDm = degreesMinutes(Math.abs(normalizedLon));
-  return `${latHem}${latDm.deg.toString().padStart(2, '0')}°${latDm.min}' ${lonHem}${lonDm.deg
-    .toString()
-    .padStart(3, '0')}°${lonDm.min}'`;
+  return formatDDM(lat, lon);
 }
 
 export function formatDuration(seconds: number): string {

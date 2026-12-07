@@ -24,6 +24,12 @@ import {
   sanitizeScratchPad,
   MAX_SCRATCH_PAD_CHARS,
 } from '../src/utils/scratchPad.ts';
+import {
+  formatCoordinates,
+  formatDDM,
+  formatDMS,
+  formatMGRS,
+} from '../src/utils/coords.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
 function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
@@ -271,5 +277,31 @@ describe('scratch pad persistence', () => {
     };
     assert.equal(loadScratchPad(broken), '');
     saveScratchPad('notes', broken);
+  });
+});
+
+describe('coordinate formats (DDM/DMS/MGRS)', () => {
+  test('DDM and DMS formatting incl. hemisphere and carry', () => {
+    assert.equal(formatDDM(51.5074, -0.1278), "N51°30.44' W000°07.67'");
+    assert.equal(formatDMS(51.5074, -0.1278), 'N51°30\'26.6" W000°07\'40.1"');
+    assert.equal(formatDMS(-33.8568, 151.2153), 'S33°51\'24.5" E151°12\'55.1"');
+    assert.equal(formatDMS(41.9999999, 179.9999999), 'N42°00\'00.0" E180°00\'00.0"');
+    assert.equal(formatDDM(0, 190), "N00°00.00' W170°00.00'");
+  });
+
+  test('MGRS known vectors', () => {
+    assert.equal(formatMGRS(0, 0), '31N AA 66021 00000');
+    assert.equal(formatMGRS(51.5074, -0.1278), '30U XC 99316 10163');
+    assert.equal(formatMGRS(38.8977, -77.0365), '18S UJ 23394 07395');
+    assert.equal(formatMGRS(-33.8568, 151.2153), '56H LH 34900 52288');
+    assert.equal(formatMGRS(42.24, 42.05), '38T KM 56597 80637');
+  });
+
+  test('MGRS zone exceptions (Norway, Svalbard) and polar guard', () => {
+    assert.match(formatMGRS(60.39, 5.32), /^32V /);
+    assert.match(formatMGRS(78.22, 15.63), /^33X /);
+    assert.equal(formatMGRS(89, 0), 'MGRS n/a (polar)');
+    assert.equal(formatCoordinates(42.24, 42.05, 'MGRS'), formatMGRS(42.24, 42.05));
+    assert.equal(formatCoordinates(42.24, 42.05, 'DDM'), formatDDM(42.24, 42.05));
   });
 });

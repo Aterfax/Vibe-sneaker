@@ -80,6 +80,11 @@ export function sanitizeSettings(raw: unknown, defaults: ScopeSettings): ScopeSe
       ['FULL', 'COMPACT', 'MINIMAL'] as const,
       defaults.dataBlockDensity
     ),
+    coordinateFormat: oneOf(
+      raw.coordinateFormat,
+      ['DDM', 'DMS', 'MGRS'] as const,
+      defaults.coordinateFormat
+    ),
     audioAlerts: bool('audioAlerts'),
     useMagnetic: bool('useMagnetic'),
   };
