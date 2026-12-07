@@ -582,7 +582,7 @@ export function generateSampleAcmiText(): string {
   return lines.join('\n');
 }
 
-export function buildTacviewHandshake(clientName = 'Overlord-GCI', password = ''): string {
+export function buildTacviewHandshake(clientName = 'Linesman-GCI', password = ''): string {
   // Tacview Real-Time Telemetry Protocol handshake (null-terminated)
   const pwdLine = password ? password : '';
   return `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n${clientName}\n${pwdLine}\0`;

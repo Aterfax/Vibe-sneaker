@@ -274,7 +274,7 @@ export function formatBrevityCall(
       ? `drag ${braa.trackDirCardinal.toLowerCase()}`
       : `${braa.aspectLabel.toLowerCase()} ${braa.trackDirCardinal.toLowerCase()}`;
   const groupStr = (target.groupSize ?? 1) > 1 ? `heavy ${target.groupSize} ship` : 'single';
-  return `${friendlyCallsign}, Overlord, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.callsign})`;
+  return `${friendlyCallsign}, Linesman, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.callsign})`;
 }
 
 export function getWatchZoneRectCorners(

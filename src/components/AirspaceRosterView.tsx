@@ -90,7 +90,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `overlord-airspace-roster.csv`;
+    a.download = `linesman-airspace-roster.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

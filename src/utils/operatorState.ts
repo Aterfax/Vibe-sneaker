@@ -20,6 +20,7 @@ export interface OperatorState {
   watchedIds: string[];
 }
 
+// Legacy storage key retained across the Linesman rename so saved state survives.
 export const OPERATOR_STATE_STORAGE_KEY = 'overlord_gci_operator_state_v1';
 
 const MAX_WATCHED_IDS = 2000;

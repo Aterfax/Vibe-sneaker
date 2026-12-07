@@ -40,7 +40,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
 
     if (redAir.length === 0) {
       return {
-        headline: 'All flights, Overlord, picture clear.',
+        headline: 'All flights, Linesman, picture clear.',
         groups: [] as string[],
         flightCalls: [] as string[],
       };
@@ -92,7 +92,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
     });
 
     return {
-      headline: `All flights, Overlord, picture: ${groupWord}.`,
+      headline: `All flights, Linesman, picture: ${groupWord}.`,
       groups,
       flightCalls,
     };
@@ -122,7 +122,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
           <div className="flex items-center gap-2">
             <Radio className="w-4 h-4 text-cyan-500" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Overlord Tactical Picture Call
+              Linesman Tactical Picture Call
             </h2>
           </div>
           <button

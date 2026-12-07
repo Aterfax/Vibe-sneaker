@@ -1,5 +1,5 @@
 {
-  "name": "overlord-gci",
+  "name": "linesman-gci",
   "version": "0.1.0",
   "description": "Browser-based Ground-Controlled Intercept (GCI) radar scope and tactical airspace management console for DCS World Tacview ACMI feeds.",
   "license": "MIT",

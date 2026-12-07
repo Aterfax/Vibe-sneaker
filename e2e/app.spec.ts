@@ -36,7 +36,7 @@ async function gotoLocalSim(page: Page): Promise<void> {
 const scopeCanvas = (page: Page) =>
   page.getByRole('application', { name: /Tactical radar scope/ });
 
-test.describe('Overlord GCI end to end', () => {
+test.describe('Linesman GCI end to end', () => {
   test('loads, fetches the roster, and switching to Local Simulation populates contacts', async ({
     page,
   }) => {
@@ -52,7 +52,7 @@ test.describe('Overlord GCI end to end', () => {
     await seedServer(page, 'srv-hoggit-gaw');
     await page.goto('/');
 
-    await expect(page).toHaveTitle(/Overlord GCI/);
+    await expect(page).toHaveTitle(/Linesman GCI/);
     await expect(scopeCanvas(page)).toBeVisible();
 
     const serverSelect = page.getByLabel('Target Server');

@@ -1,4 +1,6 @@
-# Overlord GCI — Tactical Radar & Airspace Scope
+# Linesman GCI — Tactical Radar & Airspace Scope
+
+Named for Linesman, the British air-defence radar system.
 
 Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,

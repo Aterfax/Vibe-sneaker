@@ -38,6 +38,7 @@ import { playGciChime } from './utils/audioAlerts';
 import { computeTrackAlerts, elapsedStepSec } from './utils/scopePerf';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
 
+// Legacy storage key retained across the Linesman rename so saved state survives.
 const ACTIVE_SERVER_STORAGE_KEY = 'overlord_gci_active_server_v4';
 
 // Initial placeholder list replaced on mount by GET /api/tacview/servers (config/servers.json)
@@ -106,6 +107,7 @@ function loadInitialServerId(servers: TargetServerProfile[]): string {
   return servers[0]?.id ?? 'srv-hoggit-gaw';
 }
 
+// Legacy storage key retained across the Linesman rename so saved state survives.
 const CLIENT_TAB_STORAGE_KEY = 'overlord_gci_tab_id';
 let fallbackTabId: string | null = null;
 function getClientTabId(): string {
@@ -286,7 +288,7 @@ export default function App() {
       id: 'init-1',
       zuluTime: activeServer.kind === 'LOCAL_SIM' ? formatSimZulu(0) : nowUtcZulu(),
       severity: 'INFO',
-      message: 'Overlord GCI initialized. Operator server roster active.',
+      message: 'Linesman GCI initialized. Operator server roster active.',
     },
   ]);
 

@@ -530,7 +530,7 @@ async function startServer(): Promise<void> {
         return;
       }
       if (connectTimer) clearTimeout(connectTimer);
-      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nOverlord-GCI\n${safePassword}\0`;
+      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nLinesman-GCI\n${safePassword}\0`;
       socket.write(handshake);
 
       handshakeTimer = setTimeout(() => {
@@ -633,12 +633,12 @@ async function startServer(): Promise<void> {
   }
 
   httpServer.on('error', (err) => {
-    console.error('Overlord GCI server error:', err);
+    console.error('Linesman GCI server error:', err);
     process.exitCode = 1;
   });
 
   const shutdown = (signal: string): void => {
-    console.log(`Received ${signal}; closing Overlord GCI server.`);
+    console.log(`Received ${signal}; closing Linesman GCI server.`);
     for (const entry of [...activeStreamEntries]) entry.cleanup();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
@@ -648,12 +648,12 @@ async function startServer(): Promise<void> {
 
   httpServer.listen(PORT, HOST, () => {
     console.log(
-      `Overlord GCI server listening on http://${HOST}:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`
+      `Linesman GCI server listening on http://${HOST}:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`
     );
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start Overlord GCI server:', err);
+  console.error('Failed to start Linesman GCI server:', err);
   process.exit(1);
 });
