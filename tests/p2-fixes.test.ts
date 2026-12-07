@@ -7,7 +7,12 @@ import {
   normalizeLongitude,
 } from '../src/utils/geo.ts';
 import {
+  MAX_SCALE_NM,
+  MIN_SCALE_NM,
   chooseScaleBar,
+  clampScaleNm,
+  gridStepDeg,
+  ringStepNm,
   computeTrackAlerts,
   declutterLabels,
   elapsedStepSec,
@@ -99,6 +104,15 @@ describe('chooseScaleBar', () => {
     assert.ok(bar.widthPx <= 120);
     assert.equal(bar.widthPx, Math.round(bar.distanceNm * 48));
     assert.equal(bar.label, `${bar.distanceNm} NM`);
+  });
+
+  test('stays truthful at airfield zoom (4 NM across ~1200px)', () => {
+    const bar = chooseScaleBar(300, 'IMPERIAL'); // 300 px/NM
+    assert.ok(bar.widthPx <= 120);
+    assert.equal(bar.widthPx, Math.round(bar.distanceNm * 300));
+    assert.ok(bar.distanceNm <= 0.5);
+    const metric = chooseScaleBar(300, 'METRIC');
+    assert.equal(metric.label, '0.46 km'); // 0.25 NM, not rounded to 0.5
   });
 
   test('picks round distances across zoom levels and units', () => {
@@ -465,5 +479,29 @@ describe('tags and profiles', () => {
     assert.deepEqual(commonTags([['cap', 'escort'], ['escort', 'cap'], ['cap']]), ['cap']);
     assert.deepEqual(commonTags([['cap'], []]), []);
     assert.deepEqual(commonTags([]), []);
+  });
+});
+
+
+describe('zoom scale limits', () => {
+  test('clamps to airfield-close minimum and theatre maximum', () => {
+    assert.equal(MIN_SCALE_NM, 4);
+    assert.equal(MAX_SCALE_NM, 550);
+    assert.equal(clampScaleNm(1), 4);
+    assert.equal(clampScaleNm(4), 4);
+    assert.equal(clampScaleNm(25), 25);
+    assert.equal(clampScaleNm(1000), 550);
+    assert.equal(clampScaleNm(Number.NaN), 550);
+  });
+
+  test('ring and graticule steps shrink with scale', () => {
+    assert.equal(ringStepNm(300), 40);
+    assert.equal(ringStepNm(175), 25);
+    assert.equal(ringStepNm(100), 10);
+    assert.equal(ringStepNm(25), 5);
+    assert.equal(ringStepNm(4), 1);
+    assert.equal(gridStepDeg(175), 1);
+    assert.equal(gridStepDeg(25), 0.1);
+    assert.equal(gridStepDeg(4), 0.02);
   });
 });

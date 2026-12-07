@@ -43,11 +43,15 @@ import {
 import { formatCoordinates } from '../utils/coords';
 import { nearestAirbase } from '../utils/airbase';
 import {
+  MIN_SCALE_NM,
   chooseScaleBar,
   circleIntersectsScreen,
+  clampScaleNm,
   declutterLabels,
   geodesicRingPoints,
+  gridStepDeg,
   isPointOnScreen,
+  ringStepNm,
   shouldRetryTile,
   spokeScreenAngleRad,
   tileRetryDelayMs,
@@ -236,8 +240,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   }, []);
 
   const cosLat = Math.max(0.2, Math.cos(centerLat * DEG_TO_RAD));
-  const pixelsPerNm = size.width / Math.max(20, scaleNmPerScreen);
-  const worldPx = size.width * ((21600 * cosLat) / Math.max(20, scaleNmPerScreen));
+  const pixelsPerNm = size.width / Math.max(MIN_SCALE_NM, scaleNmPerScreen);
+  const worldPx =
+    size.width * ((21600 * cosLat) / Math.max(MIN_SCALE_NM, scaleNmPerScreen));
   const centerMercX = lonToMercX(centerLon);
   const centerMercY = latToMercY(centerLat);
 
@@ -379,6 +384,10 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
       // 1b. ESRI Basemap Tile Layer (Web Mercator aligned)
       if (layerDef.urlTemplate) {
+        // Cap at z16: at airfield zoom (4 NM/screen) the ideal level is
+        // ~z14 on a typical canvas, inside every Esri layer's range;
+        // beyond the cap tiles simply overzoom (scaled up) rather than
+        // requesting levels some layers don't publish.
         const z = Math.max(2, Math.min(16, Math.round(Math.log2(worldPx / 256))));
         const numTiles = 2 ** z;
         const tilePx = worldPx / numTiles;
@@ -424,12 +433,13 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       ctx.lineWidth = 1;
       const bl = screenToLatLon(0, size.height);
       const tr = screenToLatLon(size.width, 0);
-      const minLon = Math.floor(Math.min(bl.lon, tr.lon));
-      const maxLon = Math.ceil(Math.max(bl.lon, tr.lon));
-      const minLat = Math.floor(Math.min(bl.lat, tr.lat));
-      const maxLat = Math.ceil(Math.max(bl.lat, tr.lat));
+      const gridStep = gridStepDeg(scaleNmPerScreen);
+      const minLon = Math.floor(Math.min(bl.lon, tr.lon) / gridStep) * gridStep;
+      const maxLon = Math.ceil(Math.max(bl.lon, tr.lon) / gridStep) * gridStep;
+      const minLat = Math.floor(Math.min(bl.lat, tr.lat) / gridStep) * gridStep;
+      const maxLat = Math.ceil(Math.max(bl.lat, tr.lat) / gridStep) * gridStep;
 
-      for (let lon = minLon; lon <= maxLon; lon += 1) {
+      for (let lon = minLon; lon <= maxLon; lon += gridStep) {
         const p1 = latLonToScreen(minLat, lon);
         const p2 = latLonToScreen(maxLat, lon);
         ctx.beginPath();
@@ -437,7 +447,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         ctx.lineTo(p2.x, p2.y);
         ctx.stroke();
       }
-      for (let lat = minLat; lat <= maxLat; lat += 1) {
+      for (let lat = minLat; lat <= maxLat; lat += gridStep) {
         const p1 = latLonToScreen(lat, minLon);
         const p2 = latLonToScreen(lat, maxLon);
         ctx.beginPath();
@@ -503,13 +513,13 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       // 4. Bullseye Range Rings & Radials
       const bePos = latLonToScreen(bullseye.lat, bullseye.lon);
       if (settings.showRangeRings || settings.showBullseyeGrid) {
-        const ringStepNm = scaleNmPerScreen > 240 ? 40 : scaleNmPerScreen > 110 ? 25 : 10;
+        const ringStep = ringStepNm(scaleNmPerScreen);
         const maxRings = 6;
         ctx.font = '600 10px "JetBrains Mono", monospace';
 
         if (settings.showRangeRings) {
           for (let i = 1; i <= maxRings; i++) {
-            const rNm = i * ringStepNm;
+            const rNm = i * ringStep;
             const rPx = rNm * pixelsPerNm;
             if (!circleIntersectsScreen(bePos.x, bePos.y, rPx * 1.3, size.width, size.height)) {
               continue;
@@ -522,14 +532,17 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             const northGeo = destinationPoint(bullseye.lat, bullseye.lon, 0, rNm);
             const northPt = latLonToScreen(northGeo.lat, northGeo.lon);
             if (isPointOnScreen(northPt.x, northPt.y, size.width, size.height, 20)) {
-              const label = settings.units === 'METRIC' ? `${Math.round(rNm * 1.852)}km` : `${rNm}NM`;
+              const label =
+                settings.units === 'METRIC'
+                  ? `${rNm < 5 ? (rNm * 1.852).toFixed(1) : Math.round(rNm * 1.852)}km`
+                  : `${rNm}NM`;
               drawHaloText(label, northPt.x + 4, northPt.y + 12, pal.textMuted, pal.halo);
             }
           }
         }
 
         if (settings.showBullseyeGrid) {
-          const spokeLenNm = maxRings * ringStepNm;
+          const spokeLenNm = maxRings * ringStep;
           ctx.strokeStyle = pal.grid;
           ctx.lineWidth = 1;
           for (let deg = 0; deg < 360; deg += 30) {
@@ -1356,14 +1369,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     (sx: number, sy: number, factor: number) => {
       const cur = viewportRef.current;
       const curCosLat = Math.max(0.2, Math.cos(cur.centerLat * DEG_TO_RAD));
-      const curWorldPx = size.width * ((21600 * curCosLat) / Math.max(20, cur.scaleNmPerScreen));
+      const curWorldPx =
+        size.width * ((21600 * curCosLat) / Math.max(MIN_SCALE_NM, cur.scaleNmPerScreen));
       const curMercX = lonToMercX(cur.centerLon);
       const curMercY = latToMercY(cur.centerLat);
 
       const cursorMx = curMercX + (sx - size.width / 2) / curWorldPx;
       const cursorMy = curMercY + (sy - size.height / 2) / curWorldPx;
 
-      const nextScale = Math.max(25, Math.min(550, cur.scaleNmPerScreen * factor));
+      const nextScale = clampScaleNm(cur.scaleNmPerScreen * factor);
 
       // Fixed-point refinement for exact mouse-anchor Mercator zoom
       const estWorldPx = size.width * ((21600 * curCosLat) / nextScale);
@@ -1936,7 +1950,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       >
         <button
           type="button"
-          onClick={() => onViewportChange(centerLat, centerLon, Math.max(25, scaleNmPerScreen * 0.8))}
+          onClick={() =>
+            onViewportChange(centerLat, centerLon, clampScaleNm(scaleNmPerScreen * 0.8))
+          }
           className={`p-1.5 rounded transition-colors ${
             isLightHud ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
           }`}
@@ -1947,7 +1963,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => onViewportChange(centerLat, centerLon, Math.min(550, scaleNmPerScreen * 1.25))}
+          onClick={() =>
+            onViewportChange(centerLat, centerLon, clampScaleNm(scaleNmPerScreen * 1.25))
+          }
           className={`p-1.5 rounded transition-colors ${
             isLightHud ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
           }`}
@@ -1956,6 +1974,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         >
           <Minus className="w-4 h-4" />
         </button>
+        <span
+          className="px-1 text-[11px] font-mono tabular-nums whitespace-nowrap"
+          title="Viewport width"
+          aria-label={`Viewport width ${scaleNmPerScreen < 10 ? scaleNmPerScreen.toFixed(1) : Math.round(scaleNmPerScreen)} nautical miles`}
+        >
+          {scaleNmPerScreen < 10
+            ? scaleNmPerScreen.toFixed(1)
+            : Math.round(scaleNmPerScreen)}{' '}
+          NM
+        </span>
         <div className={`w-px h-4 mx-0.5 ${isLightHud ? 'bg-slate-300' : 'bg-slate-700'}`} />
         <button
           type="button"
