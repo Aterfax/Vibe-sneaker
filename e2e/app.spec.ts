@@ -1,0 +1,301 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * End-to-end tests against the production build + relay server.
+ *
+ * Determinism rules:
+ * - The saved server is seeded to Local Simulation (or the stream endpoint
+ *   is stubbed) so nothing depends on the live Hoggit feed.
+ * - Esri tiles may fail to load; assertions never depend on tile pixels.
+ * - Waits are on UI state, not fixed sleeps.
+ */
+
+const ACTIVE_SERVER_KEY = 'overlord_gci_active_server_v4';
+const OPERATOR_STATE_KEY = 'overlord_gci_operator_state_v1';
+
+async function seedServer(page: Page, serverId: string): Promise<void> {
+  await page.addInitScript(
+    ([key, value]) => {
+      try {
+        window.localStorage.setItem(key, value);
+      } catch {
+        // storage unavailable; app falls back to defaults
+      }
+    },
+    [ACTIVE_SERVER_KEY, serverId] as const
+  );
+}
+
+async function gotoLocalSim(page: Page): Promise<void> {
+  await seedServer(page, 'srv-local-sim');
+  await page.goto('/');
+  await expect(scopeCanvas(page)).toBeVisible();
+  await expect(page.getByLabel('Target Server')).toHaveValue('srv-local-sim');
+}
+
+const scopeCanvas = (page: Page) =>
+  page.getByRole('application', { name: /Tactical radar scope/ });
+
+test.describe('Overlord GCI end to end', () => {
+  test('loads, fetches the roster, and switching to Local Simulation populates contacts', async ({
+    page,
+  }) => {
+    // Stub the relay stream so the initial GAW selection fails fast and
+    // deterministically instead of depending on the live feed.
+    await page.route('**/api/tacview/stream', (route) =>
+      route.fulfill({
+        status: 403,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'stubbed in e2e' }),
+      })
+    );
+    await seedServer(page, 'srv-hoggit-gaw');
+    await page.goto('/');
+
+    await expect(page).toHaveTitle(/Overlord GCI/);
+    await expect(scopeCanvas(page)).toBeVisible();
+
+    const serverSelect = page.getByLabel('Target Server');
+    // Authoritative roster replaces the 2-entry placeholder list.
+    await expect
+      .poll(async () => serverSelect.locator('option').count())
+      .toBeGreaterThan(2);
+    await expect(serverSelect).toHaveValue('srv-hoggit-gaw');
+
+    await serverSelect.selectOption('srv-local-sim');
+    await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
+    // Default selected contact is populated in the inspector.
+    await expect(page.getByText('Viper 1-1').first()).toBeVisible();
+    await expect(page.getByText('Active BRAA Vectors')).toBeVisible();
+  });
+
+  test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
+    const res = await request.get('/api/tacview/servers');
+    expect(res.ok()).toBeTruthy();
+    const body = (await res.json()) as {
+      servers: Array<Record<string, unknown>>;
+      policy: Record<string, unknown>;
+    };
+    expect(body.servers.length).toBeGreaterThan(2);
+    for (const server of body.servers) {
+      expect(server).not.toHaveProperty('host');
+      expect(server).not.toHaveProperty('port');
+      expect(server).not.toHaveProperty('password');
+    }
+    expect(body.policy).not.toHaveProperty('allowedHosts');
+    expect(body.policy).not.toHaveProperty('allowedPorts');
+
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: 'Servers' }).click();
+    const dialog = page.getByRole('dialog', { name: /Operator server roster/ });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/Preselected Server Roster \(\d+\)/)).toBeVisible();
+    await expect(dialog.getByText('Operator-managed Tacview ACMI endpoint').first()).toBeVisible();
+    const dialogText = await dialog.innerText();
+    expect(dialogText).not.toContain('hoggitworld.com');
+    expect(dialogText).not.toContain('42674');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  });
+
+  test('keyboard pan and zoom change the scope view', async ({ page }) => {
+    await gotoLocalSim(page);
+    // Pause the simulation so pixel changes are attributable to the keyboard.
+    await page.getByRole('button', { name: 'Pause', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Play', exact: true })).toBeVisible();
+
+    const canvas = scopeCanvas(page);
+    await canvas.focus();
+    await expect(canvas).toBeFocused();
+
+    const before = await canvas.screenshot();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect
+      .poll(async () => (await canvas.screenshot()).equals(before))
+      .toBe(false);
+
+    const afterPan = await canvas.screenshot();
+    await page.keyboard.press('+');
+    await page.keyboard.press('+');
+    await expect
+      .poll(async () => (await canvas.screenshot()).equals(afterPan))
+      .toBe(false);
+
+    // Zero recentres on bullseye without error and keeps the canvas usable.
+    await page.keyboard.press('0');
+    await expect(canvas).toBeVisible();
+  });
+
+  test('watch bubble can be added and operator state survives reload', async ({ page }) => {
+    await gotoLocalSim(page);
+
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(page.getByText(/Watch Bubbles \(2\)/)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Watch Bubble', exact: true }).click();
+    const canvas = scopeCanvas(page);
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('scope canvas has no bounding box');
+    // Click away from the centre bullseye/handles to drop a new zone.
+    await page.mouse.click(box.x + box.width * 0.62, box.y + box.height * 0.38);
+
+    await expect(page.getByText(/Watch Bubbles \(3\)/)).toBeVisible();
+    await expect
+      .poll(async () =>
+        page.evaluate((key) => window.localStorage.getItem(key) ?? '', OPERATOR_STATE_KEY)
+      )
+      .toContain('Watch Sector 3');
+
+    await page.reload();
+    await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(page.getByText(/Watch Bubbles \(3\)/)).toBeVisible();
+    await expect(page.getByLabel('Watch Bubble Label').last()).toHaveValue('Watch Sector 3');
+  });
+
+  test('ACMI sample sortie loads into playback; import modal Escape closes with focus return', async ({
+    page,
+  }) => {
+    await gotoLocalSim(page);
+
+    const importButton = page.getByRole('button', { name: 'ACMI & Feed' });
+    await importButton.click();
+    const dialog = page.getByRole('dialog', { name: /Import Tacview ACMI/ });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(importButton).toBeFocused();
+
+    await importButton.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Load Sample Sortie' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText(/ACMI: Operation Caucasus Resolve/)).toBeVisible();
+    await expect(page.getByLabel('ACMI Timeline')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Return to Server' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Return to Server' }).click();
+    await expect(page.getByLabel('Target Server')).toBeVisible();
+  });
+
+  test('zipped .acmi upload parses in the worker and plays back', async ({ page }) => {
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: 'ACMI & Feed' }).click();
+    const dialog = page.getByRole('dialog', { name: /Import Tacview ACMI/ });
+    await expect(dialog).toBeVisible();
+
+    const acmiText = [
+      'FileType=text/acmi/tacview',
+      'FileVersion=2.2',
+      '0,ReferenceTime=2026-12-06T14:00:00Z',
+      '0,ReferenceLatitude=42',
+      '0,ReferenceLongitude=41',
+      '#0',
+      '101,T=0|0|7620|0|0|90|0|0|90,Name=F-16CM,Type=Air+FixedWing,Color=Blue,CallSign=E2E Viper',
+      '102,T=0.2|0.1|9144|0|0|270|0|0|270,Name=Su-27,Type=Air+FixedWing,Color=Red,CallSign=E2E Flanker',
+      '#2',
+      '101,T=0.01|0|7620|0|0|90|0|0|90',
+      '102,T=0.19|0.1|9144|0|0|270|0|0|270',
+      '#4',
+      '101,T=0.02|0|7620|0|0|90|0|0|90',
+      '102,T=0.18|0.1|9144|0|0|270|0|0|270',
+      '',
+    ].join('\n');
+
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: 'e2e-sortie.acmi',
+      mimeType: 'application/zip',
+      buffer: makeStoredZip('e2e-sortie.txt.acmi', acmiText),
+    });
+
+    await expect(dialog).toBeHidden({ timeout: 20_000 });
+    await expect(page.getByText(/ACMI: e2e-sortie/)).toBeVisible();
+    await expect(page.getByLabel('ACMI Timeline')).toBeVisible();
+    await expect(page.getByText('E2E Viper').first()).toBeVisible();
+  });
+
+  test('picture call groups hostile air and Escape returns focus', async ({ page }) => {
+    await gotoLocalSim(page);
+    const pictureButton = page.getByRole('button', { name: 'Picture Call' });
+    await pictureButton.click();
+
+    const dialog = page.getByRole('dialog', { name: /Tactical picture call/ });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText(/picture: (single group|two groups|\d+ groups)/)).toBeVisible();
+    await expect(dialog.getByText(/Lead group/)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(pictureButton).toBeFocused();
+  });
+
+  test('mobile inspector drawer opens and Escape closes it', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await gotoLocalSim(page);
+
+    const inspectorButton = page.getByRole('button', { name: 'Inspector' });
+    await expect(inspectorButton).toBeVisible();
+    await expect(inspectorButton).toHaveAttribute('aria-expanded', 'false');
+
+    await inspectorButton.click();
+    await expect(inspectorButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByText('Active BRAA Vectors')).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(inspectorButton).toHaveAttribute('aria-expanded', 'false');
+  });
+});
+
+/** Minimal stored-method (no compression) ZIP writer for the upload fixture. */
+function makeStoredZip(entryName: string, text: string): Buffer {
+  const encoder = new TextEncoder();
+  const name = encoder.encode(entryName);
+  const data = encoder.encode(text);
+  const crc = crc32(data);
+
+  const local = new DataView(new ArrayBuffer(30));
+  local.setUint32(0, 0x04034b50, true);
+  local.setUint16(4, 20, true);
+  local.setUint32(14, crc, true);
+  local.setUint32(18, data.length, true);
+  local.setUint32(22, data.length, true);
+  local.setUint16(26, name.length, true);
+
+  const centralOffset = 30 + name.length + data.length;
+  const central = new DataView(new ArrayBuffer(46));
+  central.setUint32(0, 0x02014b50, true);
+  central.setUint16(4, 20, true);
+  central.setUint16(6, 20, true);
+  central.setUint32(16, crc, true);
+  central.setUint32(20, data.length, true);
+  central.setUint32(24, data.length, true);
+  central.setUint16(28, name.length, true);
+
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, 1, true);
+  end.setUint16(10, 1, true);
+  end.setUint32(12, 46 + name.length, true);
+  end.setUint32(16, centralOffset, true);
+
+  return Buffer.concat([
+    Buffer.from(local.buffer),
+    Buffer.from(name),
+    Buffer.from(data),
+    Buffer.from(central.buffer),
+    Buffer.from(name),
+    Buffer.from(end.buffer),
+  ]);
+}
+
+function crc32(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}

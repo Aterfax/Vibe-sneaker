@@ -39,9 +39,17 @@ NODE_ENV=production npm start
 npm run lint    # tsc --noEmit (strict)
 npm test        # unit tests (node:test via tsx)
 npm run build   # production bundle
+npm run e2e     # Playwright end-to-end tests (builds + serves the app itself)
 ```
 
-GitHub Actions runs the same checks plus `npm audit --audit-level=high` on
+The e2e suite (`e2e/`) drives the production build in Chromium: roster
+loading and server switching, endpoint redaction, keyboard pan/zoom, watch
+bubbles and operator-state persistence, ACMI sample/zip import and playback,
+picture call, and the mobile inspector drawer. It never depends on the live
+Tacview feed or map tiles. First run needs the browser once:
+`npx playwright install chromium`.
+
+GitHub Actions runs the same checks, the Playwright e2e suite, plus `npm audit --audit-level=high` on
 every push to `main` and every pull request, on Node 22 and 24
 (`.github/workflows/ci.yml`). Dependabot proposes weekly npm and
 GitHub Actions updates.
