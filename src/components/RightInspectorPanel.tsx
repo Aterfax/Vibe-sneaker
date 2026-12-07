@@ -439,8 +439,10 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     <div>
                       Vc {braa.closureKt !== null ? `${braa.closureKt > 0 ? '+' : ''}${braa.closureKt} kt` : '—'}
                     </div>
-                    {braa.interceptHeadingDeg !== null && (
+                    {braa.interceptHeadingDeg !== null ? (
                       <div>CUT {formatBearing(braa.interceptHeadingDeg)}°</div>
+                    ) : (
+                      fromT && <div className="text-rose-500 font-semibold">NO INTERCEPT</div>
                     )}
                     {braa.ttgSeconds !== null && (
                       <div>TTG {formatDuration(braa.ttgSeconds)}</div>

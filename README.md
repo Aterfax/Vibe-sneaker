@@ -7,7 +7,8 @@ threat/warning rings, watch zones and a threat matrix, fed by:
 - live Tacview real-time telemetry (ACMI) streams, relayed by the server from
   an operator-configured roster (Hoggit GAW/PGAW/SAW/TNN by default),
 - a built-in local simulation, or
-- imported uncompressed Tacview `.txt.acmi` recordings, parsed in the browser.
+- imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
+  up to 256 MB — parsed locally in a background worker with progress.
 
 ## Requirements
 

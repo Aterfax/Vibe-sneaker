@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AcmiImportModal } from './components/AcmiImportModal';
 import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
@@ -20,12 +20,20 @@ import {
   ServerConnectionState,
   TacticalEvent,
   TargetServerProfile,
+  TheaterData,
   TrackProximityAlert,
   TrackRadiusConfig,
   WatchZone,
   WatchZoneShape,
 } from './types/gci';
 import { StreamingAcmiSession } from './utils/acmiParser';
+import { formatAcmiZulu, formatUtcZulu, nowUtcZulu } from './utils/clock';
+import {
+  applyWatchedIds,
+  loadOperatorState,
+  saveOperatorState,
+  serializeOperatorState,
+} from './utils/operatorState';
 import { playGciChime } from './utils/audioAlerts';
 import { bearingDeg, distanceNm } from './utils/geo';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
@@ -65,6 +73,24 @@ const DEFAULT_SETTINGS: ScopeSettings = {
   audioAlerts: false,
   useMagnetic: true,
 };
+
+const INITIAL_OPERATOR_STATE = loadOperatorState(DEFAULT_SETTINGS);
+
+function initialZonesFor(theater: TheaterData): WatchZone[] {
+  return theater.initialWatchZones.map((z) => ({ ...z, breachedIds: [] }));
+}
+
+function seededWatchedIds(): Set<string> {
+  if (INITIAL_OPERATOR_STATE.restored) return new Set(INITIAL_OPERATOR_STATE.watchedIds);
+  // First run: honour the theatres' built-in watched defaults.
+  const ids = new Set<string>();
+  for (const theater of THEATERS) {
+    for (const track of theater.initialTracks) {
+      if (track.watched) ids.add(track.id);
+    }
+  }
+  return ids;
+}
 
 function loadInitialServerId(servers: TargetServerProfile[]): string {
   try {
@@ -173,11 +199,44 @@ export default function App() {
   const [tracks, setTracks] = useState<RadarTrack[]>(() =>
     activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks : []
   );
-  const [trackRadii, setTrackRadii] = useState<Record<string, TrackRadiusConfig>>({});
   const [liveBullseye, setLiveBullseye] = useState<{ name: string; lat: number; lon: number } | null>(
     null
   );
-  const [watchZones, setWatchZones] = useState<WatchZone[]>(() => theater.initialWatchZones);
+
+  // Operator state, persisted per theatre so server switches and reloads do
+  // not wipe watch zones, WR/TR rings, settings or watched tracks.
+  const [zonesByTheater, setZonesByTheater] = useState(INITIAL_OPERATOR_STATE.watchZonesByTheater);
+  const [radiiByTheater, setRadiiByTheater] = useState(INITIAL_OPERATOR_STATE.trackRadiiByTheater);
+  const [watchedIds, setWatchedIds] = useState<Set<string>>(seededWatchedIds);
+
+  const watchZones = useMemo(
+    () => zonesByTheater[theater.id] ?? initialZonesFor(theater),
+    [zonesByTheater, theater]
+  );
+  const setWatchZones = useCallback(
+    (action: SetStateAction<WatchZone[]>) => {
+      setZonesByTheater((prev) => {
+        const current = prev[theater.id] ?? initialZonesFor(theater);
+        const next = typeof action === 'function' ? action(current) : action;
+        return { ...prev, [theater.id]: next };
+      });
+    },
+    [theater]
+  );
+  const trackRadii = useMemo(
+    () => radiiByTheater[theater.id] ?? {},
+    [radiiByTheater, theater.id]
+  );
+  const setTrackRadii = useCallback(
+    (action: SetStateAction<Record<string, TrackRadiusConfig>>) => {
+      setRadiiByTheater((prev) => {
+        const current = prev[theater.id] ?? {};
+        const next = typeof action === 'function' ? action(current) : action;
+        return { ...prev, [theater.id]: next };
+      });
+    },
+    [theater.id]
+  );
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(
     activeServer.kind === 'LOCAL_SIM' ? theater.initialTracks[2]?.id ?? null : null
   );
@@ -198,10 +257,10 @@ export default function App() {
         ]
       : []
   );
-  const [events, setEvents] = useState<TacticalEvent[]>([
+  const [events, setEvents] = useState<TacticalEvent[]>(() => [
     {
       id: 'init-1',
-      zuluTime: '14:00:00Z',
+      zuluTime: activeServer.kind === 'LOCAL_SIM' ? formatSimZulu(0) : nowUtcZulu(),
       severity: 'INFO',
       message: 'Overlord GCI initialized. Operator server roster active.',
     },
@@ -235,7 +294,7 @@ export default function App() {
     },
   ]);
 
-  const [settings, setSettings] = useState<ScopeSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<ScopeSettings>(INITIAL_OPERATOR_STATE.settings);
   const [toolMode, setToolMode] = useState<ScopeToolMode>('PAN');
   const [watchBubbleShape, setWatchBubbleShape] = useState<WatchZoneShape>('CIRCLE');
   const [selectedWatchZoneId, setSelectedWatchZoneId] = useState<string | null>(null);
@@ -248,6 +307,39 @@ export default function App() {
     const isLight = settings.theme === 'daylight';
     document.documentElement.classList.toggle('dark', !isLight);
   }, [settings.theme]);
+
+  // Persist operator state; skip writes when only live breach churn changed.
+  const lastSavedOperatorStateRef = useRef<string | null>(null);
+  useEffect(() => {
+    const state = {
+      restored: true,
+      settings,
+      watchZonesByTheater: zonesByTheater,
+      trackRadiiByTheater: radiiByTheater,
+      watchedIds: [...watchedIds],
+    };
+    const serialized = serializeOperatorState(state);
+    if (serialized !== lastSavedOperatorStateRef.current) {
+      lastSavedOperatorStateRef.current = serialized;
+      saveOperatorState(state);
+    }
+  }, [settings, zonesByTheater, radiiByTheater, watchedIds]);
+
+  // Real UTC clock for live telemetry mode (sim/ACMI modes have their own).
+  const [utcNow, setUtcNow] = useState<Date>(() => new Date());
+  const isLiveMode = !acmiMission && activeServer.kind !== 'LOCAL_SIM';
+  useEffect(() => {
+    if (!isLiveMode) return;
+    setUtcNow(new Date());
+    const interval = setInterval(() => setUtcNow(new Date()), 1000);
+    return () => clearInterval(interval);
+  }, [isLiveMode]);
+
+  const currentEventZulu = useCallback((): string => {
+    if (acmiMission) return formatAcmiZulu(acmiMission.referenceTimeIso, acmiTimeSec);
+    if (activeServer.kind === 'LOCAL_SIM') return formatSimZulu(simTimeSec);
+    return nowUtcZulu();
+  }, [acmiMission, acmiTimeSec, activeServer.kind, simTimeSec]);
 
   // Handle Preselected Server Selection
   const handleSelectServer = useCallback(
@@ -262,10 +354,9 @@ export default function App() {
       setCenterLat(targetTheater.centerLat);
       setCenterLon(targetTheater.centerLon);
       setScaleNm(targetTheater.defaultScaleNmPerScreen);
-      setWatchZones(targetTheater.initialWatchZones);
+      // Watch zones and WR/TR rings are kept per theatre, not reset.
       setSelectedWatchZoneId(null);
       setBraaPins([]);
-      setTrackRadii({});
       setSimTimeSec(0);
 
       if (target.kind === 'LOCAL_SIM') {
@@ -314,7 +405,7 @@ export default function App() {
       const { nextWatchZones, newEvents } = evaluateWatchZones(
         updatedTracks,
         watchZonesRef.current,
-        formatSimZulu(0),
+        nowUtcZulu(),
         `live-${Date.now()}`
       );
       setWatchZones(nextWatchZones);
@@ -379,7 +470,7 @@ export default function App() {
         setEvents((prev) => [
           {
             id: `tacview-relay-${Date.now()}`,
-            zuluTime: formatSimZulu(0),
+            zuluTime: nowUtcZulu(),
             severity: 'INFO',
             message: `Connected to "${activeServer.name}" Tacview ACMI stream.`,
           },
@@ -450,7 +541,7 @@ export default function App() {
       cancelled = true;
       controller.abort();
     };
-  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce]);
+  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones]);
 
   // Load ACMI mission
   const handleLoadAcmi = useCallback((mission: AcmiMission) => {
@@ -460,7 +551,6 @@ export default function App() {
     setCenterLon(mission.centerLon);
     setScaleNm(140);
     setBraaPins([]);
-    setTrackRadii({});
     setIsPlaying(true);
     if (mission.frames.length > 0) {
       const initialTracks = Array.from(mission.frames[0].tracks.values());
@@ -470,7 +560,7 @@ export default function App() {
     setEvents((prev) => [
       {
         id: `acmi-load-${Date.now()}`,
-        zuluTime: '00:00:00Z',
+        zuluTime: formatAcmiZulu(mission.referenceTimeIso, 0),
         severity: 'INFO',
         message: `Loaded Tacview ACMI "${mission.title}" (${mission.frames.length} frames).`,
       },
@@ -486,17 +576,25 @@ export default function App() {
   // Update ACMI tracks when acmiTimeSec changes
   const applyAcmiFrameAtTime = useCallback((timeSec: number, mission: AcmiMission) => {
     if (mission.frames.length === 0) return;
+    // Binary search for the latest frame at or before timeSec.
+    let lo = 0;
+    let hi = mission.frames.length - 1;
     let chosen = mission.frames[0];
-    for (let i = 0; i < mission.frames.length; i++) {
-      if (mission.frames[i].timeSec <= timeSec) chosen = mission.frames[i];
-      else break;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (mission.frames[mid].timeSec <= timeSec) {
+        chosen = mission.frames[mid];
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
     }
     const frameTracks = Array.from(chosen.tracks.values());
     setTracks(frameTracks);
     const { nextWatchZones, newEvents } = evaluateWatchZones(
       frameTracks,
       watchZonesRef.current,
-      formatSimZulu(timeSec),
+      formatAcmiZulu(mission.referenceTimeIso, timeSec),
       `acmi-${Math.round(timeSec)}`
     );
     setWatchZones(nextWatchZones);
@@ -504,7 +602,7 @@ export default function App() {
       setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
       if (audioAlertsRef.current) playGciChime('CRITICAL');
     }
-  }, []);
+  }, [setWatchZones]);
 
   // Simulation & Hack Timer Loop
   const watchZonesRef = useRef(watchZones);
@@ -574,12 +672,13 @@ export default function App() {
     }, 250);
 
     return () => clearInterval(interval);
-  }, [isPlaying, simSpeed, acmiMission, applyAcmiFrameAtTime, activeServer.kind]);
+  }, [isPlaying, simSpeed, acmiMission, applyAcmiFrameAtTime, activeServer.kind, setWatchZones]);
 
-  // Merge user-configured WR / TR rings onto live/sim tracks (Sneaker model)
+  // Merge operator watched flags and WR / TR rings onto live/sim tracks.
+  // Both live outside the track objects, which telemetry replaces wholesale.
   const tracksWithRadii = useMemo(
     () =>
-      tracks.map((t) => {
+      applyWatchedIds(tracks, watchedIds).map((t) => {
         const cfg = trackRadii[t.id];
         if (!cfg) return t;
         return {
@@ -588,7 +687,7 @@ export default function App() {
           threatRadiusNm: cfg.threatRadiusNm,
         };
       }),
-    [tracks, trackRadii]
+    [tracks, trackRadii, watchedIds]
   );
 
   // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR) proximity alerts
@@ -649,7 +748,7 @@ export default function App() {
     prevAlertIdsRef.current = nextIds;
 
     if (newlyTriggered.length > 0) {
-      const zulu = formatSimZulu(simTimeSec);
+      const zulu = currentEventZulu();
       const addedEvents: TacticalEvent[] = newlyTriggered.map((al) => ({
         id: `prox-${Date.now()}-${al.id}`,
         zuluTime: zulu,
@@ -664,7 +763,7 @@ export default function App() {
         playGciChime('CRITICAL');
       }
     }
-  }, [trackAlerts, simTimeSec]);
+  }, [trackAlerts, currentEventZulu]);
 
   const handleUpdateTrackRadii = useCallback((trackId: string, radii: TrackRadiusConfig) => {
     setTrackRadii((prev) => {
@@ -675,7 +774,7 @@ export default function App() {
       }
       return { ...prev, [trackId]: radii };
     });
-  }, []);
+  }, [setTrackRadii]);
 
   const selectedTrack = useMemo(
     () => tracksWithRadii.find((t) => t.id === selectedTrackId) ?? null,
@@ -715,13 +814,13 @@ export default function App() {
       const { nextWatchZones } = evaluateWatchZones(
         tracksRef.current,
         [newZone],
-        formatSimZulu(simTimeSec),
+        currentEventZulu(),
         `wz-add-${Date.now()}`
       );
       setWatchZones((prev) => [...prev, nextWatchZones[0] ?? newZone]);
       setSelectedWatchZoneId(newZone.id);
     },
-    [watchZones.length, simTimeSec]
+    [watchZones.length, currentEventZulu, setWatchZones]
   );
 
   const handleUpdateWatchZone = useCallback(
@@ -734,18 +833,23 @@ export default function App() {
           const { nextWatchZones } = evaluateWatchZones(
             tracksRef.current,
             [updated],
-            formatSimZulu(simTimeSec),
+            currentEventZulu(),
             `wz-upd-${Date.now()}`
           );
           return nextWatchZones[0] ?? updated;
         })
       );
     },
-    [simTimeSec]
+    [currentEventZulu, setWatchZones]
   );
 
   const handleToggleWatchTrack = useCallback((id: string) => {
-    setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, watched: !t.watched } : t)));
+    setWatchedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<ScopeSettings>) => {
@@ -758,7 +862,9 @@ export default function App() {
         .padStart(2, '0')}:${Math.floor(acmiTimeSec % 60)
         .toString()
         .padStart(2, '0')}`
-    : formatSimZulu(simTimeSec);
+    : activeServer.kind === 'LOCAL_SIM'
+      ? formatSimZulu(simTimeSec)
+      : formatUtcZulu(utcNow);
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-50 dark:bg-[#070B11] text-slate-900 dark:text-slate-100">

@@ -118,6 +118,8 @@ export interface BraaTelemetry {
   aspectAngleDeg: number;
   closureKt: number | null;
   interceptHeadingDeg: number | null;
+  /** False when no constant-velocity intercept exists at source speed. */
+  interceptPossible: boolean;
   ttgSeconds: number | null;
   trackDirCardinal: string;
 }

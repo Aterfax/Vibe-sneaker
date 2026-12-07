@@ -112,68 +112,87 @@ export function computeBraa(
   const altitudeFt = targetTrack ? targetTrack.altitudeFt : 0;
   const angels = Math.round(altitudeFt / 1000);
 
-  if (!targetTrack || targetTrack.speedKt < 15) {
-    return {
-      bearingTrueDeg,
-      bearingMagDeg,
-      rangeNm,
-      altitudeFt,
-      angels,
-      aspectLabel: 'STATIC',
-      aspectAngleDeg: 0,
-      closureKt: sourceTrack ? sourceTrack.speedKt : null,
-      interceptHeadingDeg: normalizeAngle(bearingTrueDeg - magVarDeg),
-      ttgSeconds:
-        sourceTrack && sourceTrack.speedKt > 20
-          ? Math.round((rangeNm / sourceTrack.speedKt) * 3600)
-          : null,
-      trackDirCardinal: 'STATIONARY',
-    };
+  const targetSpeedKt = targetTrack ? targetTrack.speedKt : 0;
+  const isStatic = !targetTrack || targetSpeedKt < 15;
+
+  // Aspect angle: off-nose angle of the target relative to the line of
+  // sight (0 = nose directly at us = HOT, 180 = tail directly at us = DRAG).
+  let aspectLabel: BraaTelemetry['aspectLabel'] = 'STATIC';
+  let aspectAngleDeg = 0;
+  if (!isStatic && targetTrack) {
+    const targetToSourceBrg = normalizeAngle(bearingTrueDeg + 180);
+    const offNose = Math.abs(shortestAngleDiff(targetTrack.headingDeg, targetToSourceBrg));
+    aspectAngleDeg = Math.round(offNose);
+    if (offNose <= 35) aspectLabel = 'HOT';
+    else if (offNose <= 75) aspectLabel = 'FLANKING';
+    else if (offNose <= 115) aspectLabel = 'BEAM';
+    else aspectLabel = 'DRAG';
   }
 
-  // Aspect angle: angle between target's tail/nose vector and line-of-sight from source
-  // Target-to-source bearing:
-  const targetToSourceBrg = normalizeAngle(bearingTrueDeg + 180);
-  // Off-nose angle (0 = nose directly at us = HOT, 180 = tail directly at us = DRAG)
-  const offNose = Math.abs(shortestAngleDiff(targetTrack.headingDeg, targetToSourceBrg));
-
-  let aspectLabel: BraaTelemetry['aspectLabel'] = 'BEAM';
-  if (offNose <= 35) aspectLabel = 'HOT';
-  else if (offNose <= 75) aspectLabel = 'FLANKING';
-  else if (offNose <= 115) aspectLabel = 'BEAM';
-  else aspectLabel = 'DRAG';
-
-  // Closure rate Vc
-  let closureKt: number | null = null;
-  let interceptHeadingDeg: number | null = bearingMagDeg;
-  let ttgSeconds: number | null = null;
-
-  const tgtVx = targetTrack.speedKt * Math.sin(targetTrack.headingDeg * DEG_TO_RAD);
-  const tgtVy = targetTrack.speedKt * Math.cos(targetTrack.headingDeg * DEG_TO_RAD);
+  // Local tangent-plane vectors: x east, y north, speeds in knots.
   const losUx = Math.sin(bearingTrueDeg * DEG_TO_RAD);
   const losUy = Math.cos(bearingTrueDeg * DEG_TO_RAD);
+  const tgtVx = targetTrack
+    ? targetSpeedKt * Math.sin(targetTrack.headingDeg * DEG_TO_RAD)
+    : 0;
+  const tgtVy = targetTrack
+    ? targetSpeedKt * Math.cos(targetTrack.headingDeg * DEG_TO_RAD)
+    : 0;
+
+  let closureKt: number | null = null;
+  let interceptHeadingDeg: number | null = null;
+  let interceptPossible = false;
+  let ttgSeconds: number | null = null;
 
   if (sourceTrack) {
     const srcVx = sourceTrack.speedKt * Math.sin(sourceTrack.headingDeg * DEG_TO_RAD);
     const srcVy = sourceTrack.speedKt * Math.cos(sourceTrack.headingDeg * DEG_TO_RAD);
-    const relVx = srcVx - tgtVx;
-    const relVy = srcVy - tgtVy;
-    closureKt = Math.round(relVx * losUx + relVy * losUy);
+    // Closure is the rate the range is shrinking on current headings. For a
+    // static target that is the source velocity component toward it, which
+    // is negative when the source is heading away.
+    closureKt = Math.round((srcVx - tgtVx) * losUx + (srcVy - tgtVy) * losUy);
 
-    // Lead pursuit intercept heading calculation
-    const vOwn = Math.max(sourceTrack.speedKt, 250);
-    const tgtCross =
-      targetTrack.speedKt *
-      Math.sin((targetTrack.headingDeg - bearingTrueDeg) * DEG_TO_RAD);
-    const sinLead = Math.max(-0.92, Math.min(0.92, tgtCross / vOwn));
-    const leadAngle = Math.asin(sinLead) * RAD_TO_DEG;
-    interceptHeadingDeg = normalizeAngle(bearingTrueDeg + leadAngle - magVarDeg);
-
-    if (closureKt > 25) {
-      ttgSeconds = Math.round((rangeNm / closureKt) * 3600);
+    // Constant-velocity intercept: solve |r + vt*t| = vOwn*t for t (hours),
+    // where r is the current relative position in NM. No positive root
+    // means the target cannot be intercepted at source speed (crossing too
+    // fast, or dragging away faster than the source) — report that instead
+    // of clamping a lead angle into a fictitious heading.
+    const vOwn = sourceTrack.speedKt;
+    if (rangeNm < 0.01) {
+      interceptPossible = true;
+      interceptHeadingDeg = bearingMagDeg;
+      ttgSeconds = 0;
+    } else if (vOwn > 20) {
+      const rx = rangeNm * losUx;
+      const ry = rangeNm * losUy;
+      const a = tgtVx * tgtVx + tgtVy * tgtVy - vOwn * vOwn;
+      const b = 2 * (rx * tgtVx + ry * tgtVy);
+      const c = rangeNm * rangeNm;
+      let tHours: number | null = null;
+      if (Math.abs(a) < 1e-9) {
+        if (b < 0) tHours = -c / b;
+      } else {
+        const disc = b * b - 4 * a * c;
+        if (disc >= 0) {
+          const sqrtDisc = Math.sqrt(disc);
+          const roots = [(-b - sqrtDisc) / (2 * a), (-b + sqrtDisc) / (2 * a)]
+            .filter((t) => t > 0)
+            .sort((x, y) => x - y);
+          tHours = roots[0] ?? null;
+        }
+      }
+      if (tHours !== null && Number.isFinite(tHours)) {
+        interceptPossible = true;
+        const aimX = rx + tgtVx * tHours;
+        const aimY = ry + tgtVy * tHours;
+        interceptHeadingDeg = normalizeAngle(
+          Math.atan2(aimX, aimY) * RAD_TO_DEG - magVarDeg
+        );
+        ttgSeconds = Math.round(tHours * 3600);
+      }
     }
   } else {
-    // Pure target aspect closure component
+    // No source track: closure is the target component toward the point.
     closureKt = Math.round(-(tgtVx * losUx + tgtVy * losUy));
   }
 
@@ -184,11 +203,14 @@ export function computeBraa(
     altitudeFt,
     angels,
     aspectLabel,
-    aspectAngleDeg: Math.round(offNose),
+    aspectAngleDeg,
     closureKt,
     interceptHeadingDeg,
+    interceptPossible,
     ttgSeconds,
-    trackDirCardinal: cardinalDirection(targetTrack.headingDeg),
+    trackDirCardinal: isStatic
+      ? 'STATIONARY'
+      : cardinalDirection(targetTrack?.headingDeg ?? 0),
   };
 }
 

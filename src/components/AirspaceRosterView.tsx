@@ -8,6 +8,7 @@ import {
   formatCoords,
   formatSpeed,
 } from '../utils/geo';
+import { buildCsv } from '../utils/csv';
 
 interface AirspaceRosterViewProps {
   tracks: RadarTrack[];
@@ -69,8 +70,9 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
 
   const handleExportCsv = () => {
     const header = ['Callsign', 'Coalition', 'Domain', 'Role', 'Airframe', 'Alt_ft', 'Speed_kt', 'Heading_deg', 'Bullseye', 'Lat', 'Lon'];
-    const lines = rows.map(({ track, be }) =>
-      [
+    const csv = buildCsv(
+      header,
+      rows.map(({ track, be }) => [
         track.callsign,
         track.coalition,
         track.domain,
@@ -78,13 +80,13 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
         track.type,
         Math.round(track.altitudeFt),
         Math.round(track.speedKt),
-        Math.round(track.headingDeg),
+        Math.round(track.headingDeg) % 360,
         be.formatted,
-        track.lat.toFixed(4),
-        track.lon.toFixed(4),
-      ].join(',')
+        Number(track.lat.toFixed(4)),
+        Number(track.lon.toFixed(4)),
+      ])
     );
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

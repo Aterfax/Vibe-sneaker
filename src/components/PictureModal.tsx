@@ -9,6 +9,7 @@ import {
   formatBearing,
   formatBrevityCall,
 } from '../utils/geo';
+import { clusterPictureGroups } from '../utils/picture';
 
 interface PictureModalProps {
   open: boolean;
@@ -43,28 +44,35 @@ export const PictureModal: React.FC<PictureModalProps> = ({
       };
     }
 
+    const clustered = clusterPictureGroups(tracks, bullseye);
     const groupWord =
-      redAir.length === 1
+      clustered.length === 1
         ? 'single group'
-        : redAir.length === 2
+        : clustered.length === 2
         ? 'two groups'
-        : `${redAir.length} groups`;
+        : `${clustered.length} groups`;
 
-    const groups = redAir.map((t, idx) => {
+    const groups = clustered.map((group, idx) => {
       const be = computeBullseye(
         bullseye.lat,
         bullseye.lon,
-        t.lat,
-        t.lon,
+        group.centroidLat,
+        group.centroidLon,
         useMagnetic ? magneticVarDeg : 0
       );
-      const angels = Math.round(t.altitudeFt / 1000);
-      const trackDir = cardinalDirection(t.headingDeg).toLowerCase();
+      const angels = Math.round(group.lead.altitudeFt / 1000);
+      const trackDir = cardinalDirection(group.headingDeg).toLowerCase();
       const label = idx === 0 ? 'Lead group' : `Group ${idx + 1}`;
-      const strength = (t.groupSize ?? 1) > 1 ? `heavy ${t.groupSize}-ship` : 'single';
+      const strength =
+        group.strength > 1 ? `heavy ${group.strength}-ship` : 'single';
+      const altSpread =
+        group.maxAltitudeFt - group.minAltitudeFt >= 2000
+          ? `, stack ${Math.round(group.minAltitudeFt / 1000)}-${Math.round(group.maxAltitudeFt / 1000)} thousand`
+          : '';
+      const callsigns = group.members.map((m) => m.callsign).join(', ');
       return `${label}, Bullseye ${formatBearing(be.bearingDeg)} / ${Math.round(
         be.rangeNm
-      )}, ${angels} thousand, track ${trackDir}, ${strength} (${t.callsign})`;
+      )}, ${angels} thousand${altSpread}, track ${trackDir}, ${strength} (${callsigns})`;
     });
 
     const flightCalls = blueCap.map((blue) => {

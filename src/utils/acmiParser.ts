@@ -8,6 +8,7 @@ interface RawEntityState {
   altMeters: number;
   headingDeg: number;
   speedKt: number;
+  verticalFpm: number;
   name: string;
   type: string;
   hasType: boolean;
@@ -16,8 +17,39 @@ interface RawEntityState {
   hasExplicitColor: boolean;
   callsign: string;
   pilot?: string;
-  lastPosTimeSec?: number;
+  // Anchor for derived speed / vertical rate. The anchor only advances once
+  // enough time has accumulated to measure over, so high-rate feeds (>6 Hz)
+  // still produce a speed instead of a perpetually-too-small dt.
+  derivLat?: number;
+  derivLon?: number;
+  derivAltMeters?: number;
+  derivTimeSec?: number;
 }
+
+function newRawEntity(id: string, refLon: number, refLat: number): RawEntityState {
+  return {
+    id,
+    lon: refLon,
+    lat: refLat,
+    altMeters: 0,
+    headingDeg: 0,
+    speedKt: 0,
+    verticalFpm: 0,
+    name: 'Unknown',
+    type: 'Air+FixedWing',
+    hasType: false,
+    hasPosition: false,
+    coalition: 'NEUTRAL',
+    hasExplicitColor: false,
+    callsign: id,
+  };
+}
+
+/** Minimum interval over which derived speed / vertical rate is measured. */
+const DERIVATION_MIN_DT_SEC = 0.25;
+/** Implied speeds above this are teleports/respawns, not flight. */
+const DERIVATION_MAX_SPEED_KT = 4000;
+const DERIVATION_MAX_VERTICAL_FPM = 60000;
 
 /**
  * In Tacview ACMI / DCS2ACMI streams, `Color=` is the authoritative indicator
@@ -216,10 +248,6 @@ function applyEntityAttributes(
   refLat: number,
   currentTimeSec: number
 ): void {
-  const prevLat = ent.lat;
-  const prevLon = ent.lon;
-  const hadPrevPos = ent.hasPosition;
-
   for (let i = 1; i < parts.length; i++) {
     const eq = parts[i].indexOf('=');
     if (eq === -1) continue;
@@ -243,28 +271,69 @@ function applyEntityAttributes(
       ent.hasPosition = true;
 
       // In 9-field T=lon|lat|alt|roll|pitch|yaw|u|v|heading
+      let explicitHeading = false;
       if (coords[8] !== undefined && coords[8] !== '') {
         const hdg = parseFloat(coords[8]);
-        if (Number.isFinite(hdg)) ent.headingDeg = ((hdg % 360) + 360) % 360;
+        if (Number.isFinite(hdg)) {
+          ent.headingDeg = ((hdg % 360) + 360) % 360;
+          explicitHeading = true;
+        }
       } else if (coords[5] !== undefined && coords[5] !== '') {
         const yaw = parseFloat(coords[5]);
-        if (Number.isFinite(yaw)) ent.headingDeg = ((yaw % 360) + 360) % 360;
-      } else if (hadPrevPos && (prevLat !== ent.lat || prevLon !== ent.lon)) {
-        ent.headingDeg = bearingDeg(prevLat, prevLon, ent.lat, ent.lon);
-      }
-
-      if (hadPrevPos && ent.lastPosTimeSec !== undefined) {
-        const dtSec = currentTimeSec - ent.lastPosTimeSec;
-        if (dtSec > 0.15) {
-          const dist = distanceNm(prevLat, prevLon, ent.lat, ent.lon);
-          if (dist > 0.0002 && dist < 10) {
-            ent.speedKt = (dist / dtSec) * 3600;
-          } else if (dist <= 0.0002 && dtSec > 2) {
-            ent.speedKt = 0;
-          }
+        if (Number.isFinite(yaw)) {
+          ent.headingDeg = ((yaw % 360) + 360) % 360;
+          explicitHeading = true;
         }
       }
-      ent.lastPosTimeSec = currentTimeSec;
+
+      // Derived speed / vertical rate from position deltas, measured from
+      // an anchor that only advances once DERIVATION_MIN_DT_SEC has elapsed.
+      // Partial T= records without lon/lat leave the anchor untouched.
+      const hasHorizontalPosition =
+        (coords[0] !== undefined && coords[0] !== '') ||
+        (coords[1] !== undefined && coords[1] !== '');
+      if (!hasHorizontalPosition) {
+        // fall through to attribute handling below
+      } else if (ent.derivTimeSec === undefined || ent.derivLat === undefined || ent.derivLon === undefined) {
+        ent.derivLat = ent.lat;
+        ent.derivLon = ent.lon;
+        ent.derivAltMeters = ent.altMeters;
+        ent.derivTimeSec = currentTimeSec;
+      } else {
+        const dtSec = currentTimeSec - ent.derivTimeSec;
+        if (dtSec < 0) {
+          // Stream clock reset / recording loop: re-anchor, drop stale rates.
+          ent.derivLat = ent.lat;
+          ent.derivLon = ent.lon;
+          ent.derivAltMeters = ent.altMeters;
+          ent.derivTimeSec = currentTimeSec;
+          ent.speedKt = 0;
+          ent.verticalFpm = 0;
+        } else if (dtSec >= DERIVATION_MIN_DT_SEC) {
+          const distNm = distanceNm(ent.derivLat, ent.derivLon, ent.lat, ent.lon);
+          const impliedKt = (distNm / dtSec) * 3600;
+          if (impliedKt > DERIVATION_MAX_SPEED_KT) {
+            ent.speedKt = 0;
+            ent.verticalFpm = 0;
+          } else {
+            ent.speedKt = impliedKt;
+            const altDeltaFt = (ent.altMeters - (ent.derivAltMeters ?? ent.altMeters)) * 3.28084;
+            const fpm = (altDeltaFt / dtSec) * 60;
+            ent.verticalFpm = Math.max(
+              -DERIVATION_MAX_VERTICAL_FPM,
+              Math.min(DERIVATION_MAX_VERTICAL_FPM, fpm)
+            );
+            if (!explicitHeading && distNm > 0.0002) {
+              ent.headingDeg = bearingDeg(ent.derivLat, ent.derivLon, ent.lat, ent.lon);
+            }
+          }
+          ent.derivLat = ent.lat;
+          ent.derivLon = ent.lon;
+          ent.derivAltMeters = ent.altMeters;
+          ent.derivTimeSec = currentTimeSec;
+        }
+        // dtSec below the minimum: keep the anchor and accumulate.
+      }
     } else if (key === 'Name' && val) {
       ent.name = val;
     } else if (key === 'Type' && val) {
@@ -292,25 +361,22 @@ function applyEntityAttributes(
   }
 }
 
-export function parseAcmiText(content: string, fileName = 'Imported Sortie'): AcmiMission {
+export interface ParseAcmiOptions {
+  /** Called with a 0..1 fraction as lines are consumed (throttled by caller if needed). */
+  onProgress?: (fraction: number) => void;
+}
+
+export function parseAcmiText(
+  content: string,
+  fileName = 'Imported Sortie',
+  options: ParseAcmiOptions = {}
+): AcmiMission {
   const rawLines = content.split(/\r?\n/);
-  const lines: string[] = [];
-  let cont = '';
-  for (const raw of rawLines) {
-    const merged = cont ? `${cont} ${raw}` : raw;
-    if (hasTrailingUnescapedBackslash(merged)) {
-      cont = merged.slice(0, -1);
-    } else {
-      cont = '';
-      lines.push(merged);
-    }
-  }
-  if (cont) lines.push(cont);
 
   let refLon = 0;
   let refLat = 0;
   let refTime = new Date().toISOString();
-  let title = fileName.replace(/\.(txt\.)?acmi$/i, '');
+  let title = fileName.replace(/\.(txt\.)?acmi$/i, '').replace(/\.zip$/i, '');
 
   const entities = new Map<string, RawEntityState>();
   const frames: AcmiFrame[] = [];
@@ -323,20 +389,31 @@ export function parseAcmiText(content: string, fileName = 'Imported Sortie'): Ac
   let minLon = 180;
   let maxLon = -180;
 
+  // Copy-on-write frames: each frame's map starts as a shallow copy of the
+  // previous frame's, and only entities that changed since the last commit
+  // get a fresh track object. Unchanged tracks are shared between frames
+  // instead of being re-created (with a copied history) every second.
+  let lastCommittedTracks = new Map<string, RadarTrack>();
+  const dirtyIds = new Set<string>();
+
   const commitFrame = (timeSec: number) => {
-    const map = new Map<string, RadarTrack>();
-    entities.forEach((ent, id) => {
-      if (!shouldIncludeAcmiEntity(ent)) return;
+    if (dirtyIds.size === 0 && frames.length > 0) return;
+    const map = new Map(lastCommittedTracks);
+    for (const id of dirtyIds) {
+      const ent = entities.get(id);
+      if (!ent || !shouldIncludeAcmiEntity(ent)) {
+        map.delete(id);
+        continue;
+      }
       const { domain, role } = mapDomainAndRole(ent.type, ent.name);
-      const prevFrame = frames.length > 0 ? frames[frames.length - 1].tracks.get(id) : undefined;
-      const history = prevFrame ? [...prevFrame.history.slice(-24)] : [];
+      const prevTrack = lastCommittedTracks.get(id);
+      const history = prevTrack ? [...prevTrack.history.slice(-24)] : [];
       history.push({
         lat: ent.lat,
         lon: ent.lon,
         altFt: Math.round(ent.altMeters * 3.28084),
         t: timeSec,
       });
-
       map.set(id, {
         id,
         callsign: resolveDisplayCallsign(ent),
@@ -349,21 +426,33 @@ export function parseAcmiText(content: string, fileName = 'Imported Sortie'): Ac
         lon: ent.lon,
         altitudeFt: Math.max(0, Math.round(ent.altMeters * 3.28084)),
         speedKt: Math.round(ent.speedKt),
-        headingDeg: Math.round(ent.headingDeg),
-        verticalFpm: 0,
+        headingDeg: Math.round(ent.headingDeg) % 360,
+        verticalFpm: Math.round(ent.verticalFpm),
         radarActive: domain === 'AIR' || role === 'EWR' || role === 'SAM',
         history,
       });
-    });
-    if (map.size > 0) {
+    }
+    dirtyIds.clear();
+    lastCommittedTracks = map;
+    if (map.size > 0 || frames.length > 0) {
       frames.push({ timeSec, tracks: map });
     }
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+  let continuation = '';
+  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
+    if (options.onProgress && lineIdx % 5000 === 0) {
+      options.onProgress(rawLines.length === 0 ? 1 : lineIdx / rawLines.length);
+    }
+    const merged = continuation ? `${continuation} ${rawLines[lineIdx]}` : rawLines[lineIdx];
+    if (hasTrailingUnescapedBackslash(merged)) {
+      continuation = merged.slice(0, -1);
+      continue;
+    }
+    continuation = '';
 
+    const line = merged.trim();
+    if (!line) continue;
     if (line.startsWith('FileType=') || line.startsWith('FileVersion=')) continue;
 
     if (line.startsWith('#')) {
@@ -399,7 +488,9 @@ export function parseAcmiText(content: string, fileName = 'Imported Sortie'): Ac
 
     // Removal (-id)
     if (objId.startsWith('-')) {
-      entities.delete(objId.slice(1));
+      const deadId = objId.slice(1);
+      entities.delete(deadId);
+      dirtyIds.add(deadId);
       continue;
     }
 
@@ -407,25 +498,12 @@ export function parseAcmiText(content: string, fileName = 'Imported Sortie'): Ac
 
     let ent = entities.get(objId);
     if (!ent) {
-      ent = {
-        id: objId,
-        lon: refLon,
-        lat: refLat,
-        altMeters: 0,
-        headingDeg: 0,
-        speedKt: 0,
-        name: 'Unknown',
-        type: 'Air+FixedWing',
-        hasType: false,
-        hasPosition: false,
-        coalition: 'NEUTRAL',
-        hasExplicitColor: false,
-        callsign: objId,
-      };
+      ent = newRawEntity(objId, refLon, refLat);
       entities.set(objId, ent);
     }
 
     applyEntityAttributes(ent, parts, refLon, refLat, currentTimeSec);
+    dirtyIds.add(objId);
 
     if (ent.type.toUpperCase().includes('BULLSEYE') && ent.hasPosition) {
       if (!detectedBullseye || (!detectedBullseye.isBlue && ent.coalition === 'BLUE')) {
@@ -442,6 +520,7 @@ export function parseAcmiText(content: string, fileName = 'Imported Sortie'): Ac
   }
 
   commitFrame(currentTimeSec);
+  options.onProgress?.(1);
 
   const validBounds = minLat <= maxLat && minLon <= maxLon;
   const centerLat = validBounds ? (minLat + maxLat) / 2 : 42.2;
@@ -602,21 +681,7 @@ export class StreamingAcmiSession {
 
       let ent = this.entities.get(objId);
       if (!ent) {
-        ent = {
-          id: objId,
-          lon: this.refLon,
-          lat: this.refLat,
-          altMeters: 0,
-          headingDeg: 0,
-          speedKt: 0,
-          name: 'Unknown',
-          type: 'Air+FixedWing',
-          hasType: false,
-          hasPosition: false,
-          coalition: 'NEUTRAL',
-          hasExplicitColor: false,
-          callsign: objId,
-        };
+        ent = newRawEntity(objId, this.refLon, this.refLat);
         this.entities.set(objId, ent);
       }
 
@@ -659,8 +724,8 @@ export class StreamingAcmiSession {
         lon: ent.lon,
         altitudeFt: altFt,
         speedKt: Math.round(ent.speedKt),
-        headingDeg: Math.round(ent.headingDeg),
-        verticalFpm: 0,
+        headingDeg: Math.round(ent.headingDeg) % 360,
+        verticalFpm: Math.round(ent.verticalFpm),
         radarActive: domain === 'AIR' || role === 'EWR' || role === 'SAM',
         history: hist,
       });
