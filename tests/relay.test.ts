@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  AcmiSnapshot,
   AttemptRateLimiter,
   getClientIp,
   isHostAndPortWhitelisted,
@@ -159,5 +160,53 @@ describe('input parsing helpers', () => {
     assert.equal(parseBooleanEnv('FALSE'), false);
     assert.equal(parseBooleanEnv('maybe', true), true);
     assert.equal(parseBooleanEnv(undefined), false);
+  });
+});
+
+
+describe('AcmiSnapshot (shared-upstream late-joiner state)', () => {
+  test('merges attributes, partial T= records, globals and frame time', () => {
+    const snap = new AcmiSnapshot();
+    snap.feed(
+      'XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nFileType=text/acmi/tacview\nFileVersion=2.2\n' +
+        '0,ReferenceLongitude=41,ReferenceLatitude=42,ReferenceTime=2026-12-07T14:00:00Z\n' +
+        '#100\n' +
+        'abc,Name=Viper,Type=Air+FixedWing,Coalition=Blue,T=0.1|0.2|3000|0|0|90\n' +
+        'def,Name=Bandit,Type=Air+FixedWing,Coalition=Red,T=0.5|0.6|6000\n'
+    );
+    // Delta-only update: partial T= and a callsign; Name/Type must survive.
+    snap.feed('#101\nabc,CallSign=Viper 1-1,T=0.11||3100\n');
+    const rendered = snap.render();
+    assert.match(rendered, /0,ReferenceLongitude=41,ReferenceLatitude=42/);
+    assert.match(rendered, /#101/);
+    assert.match(rendered, /abc,Name=Viper,Type=Air\+FixedWing,Coalition=Blue,T=0\.11\|0\.2\|3100\|0\|0\|90,CallSign=Viper 1-1/);
+    assert.match(rendered, /def,Name=Bandit/);
+    assert.equal(snap.entityCount, 2);
+  });
+
+  test('removals delete entities and events are not replayed', () => {
+    const snap = new AcmiSnapshot();
+    snap.feed('#10\nabc,Name=Viper,T=0|0|100\ndef,Name=Bandit,T=1|1|200\n0,Event=Message|hello\n');
+    snap.feed('#11\n-abc\n');
+    const rendered = snap.render();
+    assert.doesNotMatch(rendered, /Viper/);
+    assert.match(rendered, /Bandit/);
+    assert.doesNotMatch(rendered, /Event=/);
+    assert.equal(snap.entityCount, 1);
+  });
+
+  test('escaped commas and backslashes round-trip; split chunks and continuations work', () => {
+    const snap = new AcmiSnapshot();
+    snap.feed('#5\nabc,Name=Viper\\, Lead,Pilot=C:\\\\Pilot,T=0|0|100\\\n');
+    snap.feed(',Type=Air+FixedWing\n');
+    const rendered = snap.render();
+    assert.match(rendered, /Name=Viper\\, Lead/);
+    assert.match(rendered, /Pilot=C:\\\\Pilot/);
+    assert.match(rendered, /Type=Air\+FixedWing/);
+  });
+
+  test('oversized upstream line is rejected', () => {
+    const snap = new AcmiSnapshot();
+    assert.throws(() => snap.feed(`abc,Name=${'x'.repeat(1000001)}`), /exceeds size limit/);
   });
 });

@@ -291,3 +291,210 @@ export function getClientIp(
   }
   return remoteAddress || 'unknown';
 }
+
+/**
+ * Merged ACMI state snapshot for shared-upstream fan-out.
+ *
+ * ACMI is stateful: object definitions, reference coordinates and the frame
+ * clock arrive once at connect time, then only deltas follow. A viewer who
+ * joins a shared upstream mid-stream therefore needs the current merged
+ * state replayed before live chunks, or their picture is broken. This class
+ * tracks the latest value of every attribute per object (with component-wise
+ * merging for partial `T=` position records) and renders it as a synthetic
+ * initial ACMI chunk.
+ *
+ * Bounds protect the server from a hostile/broken upstream: line length,
+ * entity count, attributes per entity and total snapshot size are capped;
+ * exceeding them throws and the caller tears the upstream down.
+ */
+export const MAX_SNAPSHOT_ENTITIES = 10000;
+export const MAX_SNAPSHOT_ATTRIBUTES_PER_ENTITY = 128;
+export const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+export const MAX_UPSTREAM_LINE_CHARS = 1000000;
+
+function splitSnapshotFields(line: string): string[] {
+  const fields: string[] = [];
+  let current = '';
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+    } else if (ch === '\\') {
+      escaped = true;
+    } else if (ch === ',') {
+      fields.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  fields.push(current);
+  return fields;
+}
+
+function escapeSnapshotValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/,/g, '\\,');
+}
+
+function hasTrailingUnescapedBackslash(line: string): boolean {
+  let count = 0;
+  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) count++;
+  return count % 2 === 1;
+}
+
+export class AcmiSnapshot {
+  private lineBuffer = '';
+  private continuationBuffer = '';
+  private fileVersion = '2.2';
+  private currentTimeSec: number | null = null;
+  private readonly globalProps = new Map<string, string>();
+  private readonly entities = new Map<string, Map<string, string>>();
+  private approxBytes = 0;
+
+  get entityCount(): number {
+    return this.entities.size;
+  }
+
+  /** Approximate merged-state size in characters (keys + values + ids). */
+  get approxSnapshotBytes(): number {
+    return this.approxBytes;
+  }
+
+  /** Feed raw upstream text. Throws on oversized lines / snapshot overflow. */
+  feed(text: string): void {
+    this.lineBuffer += text.replace(/\0/g, '');
+    const rawLines = this.lineBuffer.split(/\r?\n/);
+    this.lineBuffer = rawLines.pop() ?? '';
+    if (this.lineBuffer.length > MAX_UPSTREAM_LINE_CHARS) {
+      this.lineBuffer = '';
+      throw new Error('Upstream ACMI line exceeds size limit.');
+    }
+    for (const rawLine of rawLines) {
+      if (rawLine.length > MAX_UPSTREAM_LINE_CHARS) {
+        throw new Error('Upstream ACMI line exceeds size limit.');
+      }
+      const merged = this.continuationBuffer ? `${this.continuationBuffer} ${rawLine}` : rawLine;
+      if (merged.length > MAX_UPSTREAM_LINE_CHARS) {
+        this.continuationBuffer = '';
+        throw new Error('Upstream ACMI line exceeds size limit.');
+      }
+      if (hasTrailingUnescapedBackslash(merged)) {
+        this.continuationBuffer = merged.slice(0, -1);
+        continue;
+      }
+      this.continuationBuffer = '';
+      this.applyLine(merged.trim());
+    }
+  }
+
+  private applyLine(line: string): void {
+    if (!line) return;
+    if (line.startsWith('XtraLib.') || line.startsWith('Tacview.')) return;
+    if (line.startsWith('FileType=')) return;
+    if (line.startsWith('FileVersion=')) {
+      this.fileVersion = line.slice('FileVersion='.length).trim() || this.fileVersion;
+      return;
+    }
+    if (line.startsWith('#')) {
+      const parsed = parseFloat(line.slice(1));
+      if (Number.isFinite(parsed)) this.currentTimeSec = parsed;
+      return;
+    }
+
+    const parts = splitSnapshotFields(line);
+    const objId = (parts[0] ?? '').trim();
+    if (!objId) return;
+
+    if (objId.startsWith('-')) {
+      const dead = this.entities.get(objId.slice(1));
+      if (dead) {
+        for (const [key, value] of dead) this.approxBytes -= key.length + value.length;
+        this.entities.delete(objId.slice(1));
+      }
+      return;
+    }
+
+    const isGlobal = objId === '0';
+    if (!isGlobal && !/^[0-9a-fA-F]+$/.test(objId)) return;
+
+    let attrs: Map<string, string>;
+    if (isGlobal) {
+      attrs = this.globalProps;
+    } else {
+      const existing = this.entities.get(objId);
+      if (existing) {
+        attrs = existing;
+      } else {
+        if (this.entities.size >= MAX_SNAPSHOT_ENTITIES) {
+          throw new Error('Upstream ACMI entity count exceeds snapshot limit.');
+        }
+        attrs = new Map<string, string>();
+        this.entities.set(objId, attrs);
+        this.approxBytes += objId.length;
+      }
+    }
+
+    for (let i = 1; i < parts.length; i++) {
+      const field = parts[i]!;
+      const eq = field.indexOf('=');
+      if (eq === -1) continue;
+      const key = field.slice(0, eq).trim();
+      if (!key) continue;
+      // Events are transient, not state; replaying them to late joiners
+      // would fabricate history.
+      if (key === 'Event') continue;
+      let value = field.slice(eq + 1);
+
+      if (key === 'T' && attrs.has('T')) {
+        // Partial position records leave unchanged components empty; merge
+        // component-wise so the snapshot keeps the full last-known position.
+        const prev = attrs.get('T')!.split('|');
+        const next = value.split('|');
+        const mergedParts: string[] = [];
+        for (let c = 0; c < Math.max(prev.length, next.length); c++) {
+          mergedParts.push(next[c] !== undefined && next[c] !== '' ? next[c]! : prev[c] ?? '');
+        }
+        value = mergedParts.join('|');
+      }
+
+      const previous = attrs.get(key);
+      if (previous === undefined) {
+        if (!isGlobal && attrs.size >= MAX_SNAPSHOT_ATTRIBUTES_PER_ENTITY) {
+          throw new Error('Upstream ACMI attribute count exceeds snapshot limit.');
+        }
+        this.approxBytes += key.length + value.length;
+      } else {
+        this.approxBytes += value.length - previous.length;
+      }
+      if (this.approxBytes > MAX_SNAPSHOT_BYTES) {
+        throw new Error('Upstream ACMI snapshot exceeds size limit.');
+      }
+      attrs.set(key, value);
+    }
+  }
+
+  /** Render merged state as an initial ACMI chunk for a late joiner. */
+  render(): string {
+    const lines: string[] = [
+      'FileType=text/acmi/tacview',
+      `FileVersion=${this.fileVersion}`,
+    ];
+    if (this.globalProps.size > 0) {
+      const fields = [...this.globalProps.entries()].map(
+        ([key, value]) => `${key}=${escapeSnapshotValue(value)}`
+      );
+      lines.push(`0,${fields.join(',')}`);
+    }
+    if (this.currentTimeSec !== null) lines.push(`#${this.currentTimeSec}`);
+    for (const [id, attrs] of this.entities) {
+      if (attrs.size === 0) continue;
+      const fields = [...attrs.entries()].map(
+        ([key, value]) => `${key}=${escapeSnapshotValue(value)}`
+      );
+      lines.push(`${id},${fields.join(',')}`);
+    }
+    return `${lines.join('\n')}\n`;
+  }
+}
