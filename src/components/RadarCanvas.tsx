@@ -320,7 +320,6 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             } else if (z > 2) {
               // Parent-zoom fallback tile while target zoom loads
               const pz = z - 1;
-              const pNum = 2 ** pz;
               const pTx = Math.floor((((tx % numTiles) + numTiles) % numTiles) / 2);
               const pTy = Math.floor(ty / 2);
               const pKey = `${settings.mapLayer}:${pz}:${pTx}:${pTy}`;

@@ -213,22 +213,22 @@ export interface AcmiMission {
 
 export type ServerConnectionKind = 'LOCAL_SIM' | 'TACVIEW_ACMI';
 
+/**
+ * Public roster entry as served to browsers. Endpoint host/port and any
+ * password stay on the server; clients select by id only.
+ */
 export interface TargetServerProfile {
   id: string;
   name: string;
   kind: ServerConnectionKind;
-  host?: string;
-  port?: number;
   theaterId: string;
   notes?: string;
 }
 
 export type ServerConnectionState = 'LOCAL' | 'CONNECTING' | 'CONNECTED' | 'ERROR';
 
+/** Redacted relay policy safe to publish to browsers. */
 export interface RelayPolicy {
   mode: 'strict' | 'open';
-  allowedHosts: string[];
-  allowedPorts: number[];
   allowPrivate: boolean;
-  configSource?: string;
 }

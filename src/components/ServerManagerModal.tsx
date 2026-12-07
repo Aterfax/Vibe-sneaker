@@ -79,11 +79,9 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
               <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                 <Lock className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
                 <div>
-                  Target servers are preselected by the server operator in{' '}
-                  <span className="font-mono text-slate-900 dark:text-slate-100">
-                    {relayPolicy?.configSource || 'config/servers.json'}
-                  </span>
-                  . Arbitrary browser-entered endpoints are disabled.
+                  Target servers are preselected by the server operator. Endpoint
+                  addresses stay on the server; arbitrary browser-entered
+                  endpoints are disabled.
                 </div>
               </div>
 
@@ -98,7 +96,7 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                     const endpointDisplay =
                       srv.kind === 'LOCAL_SIM'
                         ? 'Client-side browser radar simulation'
-                        : `tacview://${srv.host ?? 'operator-managed'}:${srv.port ?? 42674}`;
+                        : 'Operator-managed Tacview ACMI endpoint';
 
                     return (
                       <div
@@ -177,28 +175,12 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                   <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-400">
                     <div>
                       <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Config Source:{' '}
-                      </span>
-                      <span className="font-mono text-slate-900 dark:text-slate-100">
-                        {relayPolicy.configSource || 'config/servers.json'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Allowed Host Patterns:{' '}
+                        Whitelist Mode:{' '}
                       </span>
                       <span className="font-mono">
-                        {relayPolicy.mode === 'open'
-                          ? 'Any verified public host'
-                          : relayPolicy.allowedHosts.join(', ')}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Allowed Ports:{' '}
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        {relayPolicy.allowedPorts.join(', ')}
+                        {relayPolicy.mode === 'strict'
+                          ? 'Strict (operator-approved endpoints only)'
+                          : 'Open (any verified public host)'}
                       </span>
                     </div>
                     <div>
@@ -210,8 +192,10 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200 dark:border-slate-800">
-                      This whitelist is controlled exclusively by the server operator on the host filesystem (and optional{' '}
-                      <span className="font-mono">TACVIEW_*</span> environment overrides). Browser clients cannot modify whitelist rules or dial arbitrary targets.
+                      Endpoint addresses and whitelist patterns are operator
+                      configuration and are not published to browsers. Browser
+                      clients cannot modify whitelist rules or dial arbitrary
+                      targets.
                     </p>
                   </div>
                 ) : (

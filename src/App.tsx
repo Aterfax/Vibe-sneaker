@@ -25,7 +25,7 @@ import {
   WatchZone,
   WatchZoneShape,
 } from './types/gci';
-import { parseAcmiText, StreamingAcmiSession } from './utils/acmiParser';
+import { StreamingAcmiSession } from './utils/acmiParser';
 import { playGciChime } from './utils/audioAlerts';
 import { bearingDeg, distanceNm } from './utils/geo';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
@@ -140,7 +140,11 @@ export default function App() {
             return loadedServers[0].id;
           });
         }
-        if (data.policy && Array.isArray(data.policy.allowedHosts)) {
+        if (
+          data.policy &&
+          (data.policy.mode === 'strict' || data.policy.mode === 'open') &&
+          typeof data.policy.allowPrivate === 'boolean'
+        ) {
           setRelayPolicy(data.policy as RelayPolicy);
         }
       })
@@ -385,11 +389,15 @@ export default function App() {
         const reader = res.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let sseBuffer = '';
+        const MAX_SSE_BUFFER_CHARS = 2_000_000;
 
         while (!cancelled) {
           const { done, value } = await reader.read();
           if (done) break;
           sseBuffer += decoder.decode(value, { stream: true });
+          if (sseBuffer.length > MAX_SSE_BUFFER_CHARS) {
+            throw new Error('Telemetry stream sent an oversized frame; disconnecting.');
+          }
 
           const frames = sseBuffer.split('\n\n');
           sseBuffer = frames.pop() ?? '';
@@ -403,19 +411,22 @@ export default function App() {
               else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
             }
             if (!dataLine) continue;
+            let payload: { chunk?: unknown; error?: unknown };
             try {
-              const payload = JSON.parse(dataLine);
-              if (eventType === 'error' && payload?.error) {
-                throw new Error(payload.error);
+              payload = JSON.parse(dataLine) as { chunk?: unknown; error?: unknown };
+            } catch {
+              continue; // Ignore a malformed SSE frame; the stream itself is still usable.
+            }
+            if (eventType === 'error' && typeof payload.error === 'string') {
+              throw new Error(payload.error);
+            }
+            if (typeof payload.chunk === 'string' && payload.chunk) {
+              // Parser errors (e.g. oversized lines) propagate and end the
+              // stream rather than being swallowed frame after frame.
+              const updatedTracks = session.feedChunk(payload.chunk);
+              if (updatedTracks) {
+                applyLiveSessionUpdate(updatedTracks);
               }
-              if (payload?.chunk) {
-                const updatedTracks = session.feedChunk(payload.chunk);
-                if (updatedTracks) {
-                  applyLiveSessionUpdate(updatedTracks);
-                }
-              }
-            } catch (parseErr) {
-              if (eventType === 'error') throw parseErr;
             }
           }
         }

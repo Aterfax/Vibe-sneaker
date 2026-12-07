@@ -509,6 +509,9 @@ export function buildTacviewHandshake(clientName = 'Overlord-GCI', password = ''
   return `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n${clientName}\n${pwdLine}\0`;
 }
 
+/** Upper bound for one ACMI line; protects the tab from a broken/hostile feed. */
+export const MAX_ACMI_LINE_CHARS = 1_000_000;
+
 export class StreamingAcmiSession {
   private refLon = 0;
   private refLat = 0;
@@ -526,13 +529,25 @@ export class StreamingAcmiSession {
 
   feedChunk(chunkText: string): RadarTrack[] | null {
     this.lineBuffer += chunkText.replace(/\0/g, '');
+    if (this.lineBuffer.length > MAX_ACMI_LINE_CHARS && !/[\r\n]/.test(this.lineBuffer)) {
+      this.lineBuffer = '';
+      throw new Error('ACMI stream sent an oversized line; disconnecting.');
+    }
     const rawLines = this.lineBuffer.split(/\r?\n/);
     this.lineBuffer = rawLines.pop() ?? '';
+    if (this.lineBuffer.length > MAX_ACMI_LINE_CHARS) {
+      this.lineBuffer = '';
+      throw new Error('ACMI stream sent an oversized line; disconnecting.');
+    }
 
     let dirty = false;
 
     for (const rawLine of rawLines) {
       const merged = this.continuationBuffer ? `${this.continuationBuffer} ${rawLine}` : rawLine;
+      if (merged.length > MAX_ACMI_LINE_CHARS) {
+        this.continuationBuffer = '';
+        throw new Error('ACMI stream sent an oversized line; disconnecting.');
+      }
       if (hasTrailingUnescapedBackslash(merged)) {
         this.continuationBuffer = merged.slice(0, -1);
         continue;

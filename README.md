@@ -1,0 +1,79 @@
+# Overlord GCI — Tactical Radar & Airspace Scope
+
+Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
+renders a tactical radar scope with BRAA vectoring, bullseye navigation,
+threat/warning rings, watch zones and a threat matrix, fed by:
+
+- live Tacview real-time telemetry (ACMI) streams, relayed by the server from
+  an operator-configured roster (Hoggit GAW/PGAW/SAW/TNN by default),
+- a built-in local simulation, or
+- imported uncompressed Tacview `.txt.acmi` recordings, parsed in the browser.
+
+## Requirements
+
+- Node.js **22.18+** (the production server runs TypeScript directly via
+  Node's type stripping) and npm 10+.
+
+## Setup
+
+```sh
+npm ci          # reproducible install from package-lock.json
+npm run dev     # development server (Vite middleware + relay) on :3000
+```
+
+Production:
+
+```sh
+npm ci
+npm run build
+NODE_ENV=production npm start
+```
+
+`HOST` and `PORT` environment variables control the listen address
+(defaults `0.0.0.0:3000`). See `.env.example` for all settings.
+
+## Checks
+
+```sh
+npm run lint    # tsc --noEmit (strict)
+npm test        # unit tests (node:test via tsx)
+npm run build   # production bundle
+```
+
+## Server roster and relay security
+
+Browsers never dial Tacview endpoints directly and cannot supply arbitrary
+hosts, ports or passwords. They select a server by id; the relay resolves the
+endpoint from operator configuration (`config/servers.json`, or
+`TACVIEW_CONFIG_PATH` pointing at another file inside the repo) and enforces:
+
+- a host/port whitelist (`strict` mode by default),
+- blocking of private, loopback, link-local and other restricted addresses,
+  including DNS answers, with the connection pinned to the validated address,
+- per-IP and global concurrent stream caps, plus a per-IP attempt rate limit,
+- Tacview banner verification before any data is relayed.
+
+Endpoint addresses, whitelist patterns and passwords are **not** sent to
+browsers. If a roster entry needs a password, put it in a git-ignored
+`config/*.local.json` file and set `TACVIEW_CONFIG_PATH` accordingly — never
+commit real passwords. Note the Tacview handshake itself sends the password
+in clear text over TCP; only use it on networks you trust.
+
+The relay is unauthenticated by design, for public telemetry feeds. The caps
+above bound abuse, but if you deploy it publicly and want access control,
+put it behind an authenticating reverse proxy. If that proxy sets
+`X-Forwarded-For`, also set `TRUST_PROXY=true` so per-IP limits use the real
+client address; leave it unset otherwise, as the header is spoofable by
+direct clients.
+
+Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
+`MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30).
+
+## Layout
+
+- `server.ts` — Express server: static hosting plus the Tacview relay.
+- `server-utils.ts` — relay policy helpers (whitelist, IP checks, rate
+  limiting, public roster redaction), unit-tested in `tests/`.
+- `src/` — React/TypeScript client: radar canvas, panels, ACMI parser,
+  geo/BRAA maths, simulation engine and theatre data.
+- `config/servers.json` — default operator server roster and whitelist.
