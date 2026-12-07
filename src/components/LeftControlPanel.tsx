@@ -1,5 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Eye, Layers, Map as MapIcon, Search, Shield, Trash2 } from 'lucide-react';
+import {
+  Circle,
+  Crosshair,
+  Eye,
+  Layers,
+  Map as MapIcon,
+  Search,
+  Shield,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import {
   Coalition,
   DataBlockDensity,
@@ -7,6 +17,7 @@ import {
   ScopeSettings,
   TrackDomain,
   WatchZone,
+  WatchZoneShape,
 } from '../types/gci';
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
@@ -14,28 +25,38 @@ import { MAP_LAYERS } from '../utils/mapLayers';
 interface LeftControlPanelProps {
   tracks: RadarTrack[];
   selectedTrackId: string | null;
+  selectedWatchZoneId: string | null;
+  watchBubbleShape: WatchZoneShape;
   bullseye: { lat: number; lon: number };
   magneticVarDeg: number;
   settings: ScopeSettings;
   watchZones: WatchZone[];
   onSelectTrack: (id: string) => void;
+  onSelectWatchZone: (id: string | null) => void;
+  onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
   onToggleWatchTrack: (id: string) => void;
   onUpdateSettings: (patch: Partial<ScopeSettings>) => void;
   onToggleWatchZone: (id: string) => void;
+  onUpdateWatchZone: (id: string, patch: Partial<WatchZone>) => void;
   onDeleteWatchZone: (id: string) => void;
 }
 
 export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   tracks,
   selectedTrackId,
+  selectedWatchZoneId,
+  watchBubbleShape,
   bullseye,
   magneticVarDeg,
   settings,
   watchZones,
   onSelectTrack,
+  onSelectWatchZone,
+  onWatchBubbleShapeChange,
   onToggleWatchTrack,
   onUpdateSettings,
   onToggleWatchZone,
+  onUpdateWatchZone,
   onDeleteWatchZone,
 }) => {
   const [search, setSearch] = useState('');
@@ -113,19 +134,19 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter callsign, airframe..."
+                placeholder="Filter unit name, platform..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex items-center p-0.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 {(['ALL', 'BLUE', 'RED'] as const).map((c) => (
                   <button
                     key={c}
                     type="button"
                     onClick={() => setCoalitionFilter(c)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-1.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                       coalitionFilter === c
                         ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -137,18 +158,18 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
               </div>
 
               <div className="flex items-center p-0.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                {(['ALL', 'AIR', 'SEA'] as const).map((d) => (
+                {(['ALL', 'AIR', 'SEA', 'GROUND'] as const).map((d) => (
                   <button
                     key={d}
                     type="button"
                     onClick={() => setDomainFilter(d)}
-                    className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
+                    className={`px-1.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap ${
                       domainFilter === d
                         ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
-                    {d === 'ALL' ? 'All' : d === 'AIR' ? 'Air' : 'Sea'}
+                    {d === 'ALL' ? 'All' : d === 'AIR' ? 'Air' : d === 'SEA' ? 'Sea' : 'Gnd'}
                   </button>
                 ))}
               </div>
@@ -401,47 +422,223 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 <span>Watch Bubbles ({watchZones.length})</span>
               </h3>
             </div>
+
+            {/* Placement Shape Selector */}
+            <div className="mb-2.5 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600 dark:text-slate-400">New Shape</span>
+              <div className="flex items-center p-0.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => onWatchBubbleShapeChange('CIRCLE')}
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                    watchBubbleShape === 'CIRCLE'
+                      ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-300 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Circle className="w-3 h-3" />
+                  <span>Circle</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onWatchBubbleShapeChange('RECTANGLE')}
+                  className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors ${
+                    watchBubbleShape === 'RECTANGLE'
+                      ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-300 shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Rectangle</span>
+                </button>
+              </div>
+            </div>
+
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2.5">
-              Use the Watch Bubble tool on the scope to place new perimeter warning rings.
+              Select Watch Bubble on the scope toolbar to click or drag a zone, or drag its handles to move, resize, and rotate.
             </p>
-            <div className="space-y-2">
+
+            <div className="space-y-2.5">
               {watchZones.length === 0 ? (
                 <div className="text-xs text-slate-500 dark:text-slate-400 py-2">
                   No active watch bubbles.
                 </div>
               ) : (
-                watchZones.map((wz) => (
-                  <div
-                    key={wz.id}
-                    className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {wz.label}
+                watchZones.map((wz) => {
+                  const isSelected = wz.id === selectedWatchZoneId;
+                  const breachingNames = wz.breachedIds.map(
+                    (id) => tracks.find((t) => t.id === id)?.callsign ?? id
+                  );
+                  return (
+                    <div
+                      key={wz.id}
+                      className={`p-2.5 rounded border transition-colors space-y-2 ${
+                        isSelected
+                          ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-950/25'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <input
+                          type="text"
+                          value={wz.label}
+                          onChange={(e) => onUpdateWatchZone(wz.id, { label: e.target.value })}
+                          className="min-w-0 flex-1 px-1.5 py-0.5 text-xs font-medium rounded border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-amber-500 bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
+                          aria-label="Watch Bubble Label"
+                        />
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onSelectWatchZone(isSelected ? null : wz.id)}
+                            className={`p-1 rounded transition-colors ${
+                              isSelected
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'text-slate-400 hover:text-amber-500'
+                            }`}
+                            title={isSelected ? 'Hide Scope Handles' : 'Edit on Scope (Move / Size / Angle)'}
+                          >
+                            <Crosshair className="w-3.5 h-3.5" />
+                          </button>
+                          <input
+                            type="checkbox"
+                            checked={wz.enabled}
+                            onChange={() => onToggleWatchZone(wz.id)}
+                            className="accent-amber-500"
+                            title="Enable Watch Bubble"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onDeleteWatchZone(wz.id)}
+                            className="p-1 text-slate-400 hover:text-rose-500"
+                            title="Delete Watch Bubble"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {wz.radiusNm} NM · {wz.breachedIds.length > 0 ? `${wz.breachedIds.length} BREACH` : 'Clear'}
+
+                      {/* Shape & Target Filter */}
+                      <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                        <div className="flex items-center p-0.5 rounded bg-slate-200/70 dark:bg-slate-800">
+                          {(['CIRCLE', 'RECTANGLE'] as const).map((shape) => (
+                            <button
+                              key={shape}
+                              type="button"
+                              onClick={() => onUpdateWatchZone(wz.id, { shape })}
+                              className={`px-1.5 py-0.5 rounded font-medium transition-colors ${
+                                wz.shape === shape
+                                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {shape === 'CIRCLE' ? 'Circle' : 'Rect'}
+                            </button>
+                          ))}
+                        </div>
+
+                        <select
+                          value={wz.watchCoalition}
+                          onChange={(e) =>
+                            onUpdateWatchZone(wz.id, {
+                              watchCoalition: e.target.value as WatchZone['watchCoalition'],
+                            })
+                          }
+                          className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 text-[11px]"
+                          aria-label="Watch Coalition Filter"
+                        >
+                          <option value="RED">REDFOR</option>
+                          <option value="BLUE">BLUFOR</option>
+                          <option value="ALL">ALL</option>
+                        </select>
+                      </div>
+
+                      {/* Geometry Controls */}
+                      {wz.shape === 'CIRCLE' ? (
+                        <label className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                          <span>Radius (NM)</span>
+                          <input
+                            type="number"
+                            min={2}
+                            max={250}
+                            step={1}
+                            value={Math.round(wz.radiusNm)}
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value);
+                              if (Number.isFinite(v)) {
+                                onUpdateWatchZone(wz.id, { radiusNm: Math.max(2, Math.min(250, v)) });
+                              }
+                            }}
+                            className="w-20 px-1.5 py-0.5 text-right font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                          />
+                        </label>
+                      ) : (
+                        <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                          <label className="block text-slate-500 dark:text-slate-400">
+                            <span className="block mb-0.5">W (NM)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={300}
+                              step={1}
+                              value={Math.round(wz.widthNm)}
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                if (Number.isFinite(v)) {
+                                  onUpdateWatchZone(wz.id, { widthNm: Math.max(2, Math.min(300, v)) });
+                                }
+                              }}
+                              className="w-full px-1.5 py-0.5 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            />
+                          </label>
+                          <label className="block text-slate-500 dark:text-slate-400">
+                            <span className="block mb-0.5">H (NM)</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={300}
+                              step={1}
+                              value={Math.round(wz.heightNm)}
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                if (Number.isFinite(v)) {
+                                  onUpdateWatchZone(wz.id, { heightNm: Math.max(2, Math.min(300, v)) });
+                                }
+                              }}
+                              className="w-full px-1.5 py-0.5 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            />
+                          </label>
+                          <label className="block text-slate-500 dark:text-slate-400">
+                            <span className="block mb-0.5">Ang (°)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={359}
+                              step={5}
+                              value={Math.round(((wz.angleDeg % 360) + 360) % 360)}
+                              onChange={(e) => {
+                                const v = parseFloat(e.target.value);
+                                if (Number.isFinite(v)) {
+                                  onUpdateWatchZone(wz.id, { angleDeg: ((v % 360) + 360) % 360 });
+                                }
+                              }}
+                              className="w-full px-1.5 py-0.5 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      <div className="text-[11px] font-mono tabular-nums">
+                        {breachingNames.length > 0 ? (
+                          <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                            BREACH: {breachingNames.join(', ')}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-600 dark:text-emerald-400">Clear</span>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={wz.enabled}
-                        onChange={() => onToggleWatchZone(wz.id)}
-                        className="accent-amber-500"
-                        title="Toggle Watch Bubble"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => onDeleteWatchZone(wz.id)}
-                        className="p-1 text-slate-400 hover:text-rose-500"
-                        title="Delete Watch Bubble"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

@@ -1,5 +1,46 @@
 import { RadarTrack, TacticalEvent, WatchZone } from '../types/gci';
-import { bearingDeg, destinationPoint, distanceNm, normalizeAngle, shortestAngleDiff } from './geo';
+import {
+  bearingDeg,
+  destinationPoint,
+  distanceNm,
+  isPointInWatchZone,
+  normalizeAngle,
+  shortestAngleDiff,
+} from './geo';
+
+export function evaluateWatchZones(
+  tracks: RadarTrack[],
+  watchZones: WatchZone[],
+  zuluNow: string,
+  timeKey: number | string
+): { nextWatchZones: WatchZone[]; newEvents: TacticalEvent[] } {
+  const newEvents: TacticalEvent[] = [];
+  const nextWatchZones = watchZones.map((wz) => {
+    if (!wz.enabled) return wz;
+    const currentBreached: string[] = [];
+    for (const trk of tracks) {
+      if (trk.domain !== 'AIR') continue;
+      if (wz.watchCoalition !== 'ALL' && trk.coalition !== wz.watchCoalition) continue;
+      if (isPointInWatchZone(wz, trk.lat, trk.lon)) {
+        currentBreached.push(trk.id);
+        if (!wz.breachedIds.includes(trk.id)) {
+          const d = distanceNm(wz.lat, wz.lon, trk.lat, trk.lon);
+          newEvents.push({
+            id: `evt-${timeKey}-${wz.id}-${trk.id}`,
+            zuluTime: zuluNow,
+            severity: 'CRITICAL',
+            message: `${trk.callsign} (${trk.type}) entered watch zone "${wz.label}" (${d.toFixed(1)} NM)`,
+            lat: trk.lat,
+            lon: trk.lon,
+            trackId: trk.id,
+          });
+        }
+      }
+    }
+    return { ...wz, breachedIds: currentBreached };
+  });
+  return { nextWatchZones, newEvents };
+}
 
 export function stepSimulationTracks(
   tracks: RadarTrack[],
@@ -95,30 +136,13 @@ export function stepSimulationTracks(
   });
 
   // Check WatchZone breaches
-  const nextWatchZones = watchZones.map((wz) => {
-    if (!wz.enabled) return wz;
-    const currentBreached: string[] = [];
-    for (const trk of nextTracks) {
-      if (trk.domain !== 'AIR') continue;
-      if (wz.watchCoalition !== 'ALL' && trk.coalition !== wz.watchCoalition) continue;
-      const d = distanceNm(wz.lat, wz.lon, trk.lat, trk.lon);
-      if (d <= wz.radiusNm) {
-        currentBreached.push(trk.id);
-        if (!wz.breachedIds.includes(trk.id)) {
-          newEvents.push({
-            id: `evt-${simTimeSec}-${wz.id}-${trk.id}`,
-            zuluTime: zuluNow,
-            severity: 'CRITICAL',
-            message: `${trk.callsign} (${trk.type}) entered watch zone "${wz.label}" (${d.toFixed(1)} NM)`,
-            lat: trk.lat,
-            lon: trk.lon,
-            trackId: trk.id,
-          });
-        }
-      }
-    }
-    return { ...wz, breachedIds: currentBreached };
-  });
+  const { nextWatchZones, newEvents: watchEvents } = evaluateWatchZones(
+    nextTracks,
+    watchZones,
+    zuluNow,
+    simTimeSec
+  );
+  newEvents.push(...watchEvents);
 
   return { nextTracks, nextWatchZones, newEvents };
 }

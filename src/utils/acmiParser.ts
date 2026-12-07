@@ -267,7 +267,6 @@ function applyEntityAttributes(
       ent.lastPosTimeSec = currentTimeSec;
     } else if (key === 'Name' && val) {
       ent.name = val;
-      if (ent.callsign === ent.id) ent.callsign = val;
     } else if (key === 'Type' && val) {
       ent.type = val;
       ent.hasType = true;

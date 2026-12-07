@@ -1,4 +1,4 @@
-import { BraaTelemetry, RadarTrack, UnitSystem } from '../types/gci';
+import { BraaTelemetry, GeoPoint, RadarTrack, UnitSystem, WatchZone } from '../types/gci';
 
 const EARTH_RADIUS_NM = 3440.065;
 const DEG_TO_RAD = Math.PI / 180;
@@ -246,7 +246,39 @@ export function formatBrevityCall(
       ? `drag ${braa.trackDirCardinal.toLowerCase()}`
       : `${braa.aspectLabel.toLowerCase()} ${braa.trackDirCardinal.toLowerCase()}`;
   const groupStr = (target.groupSize ?? 1) > 1 ? `heavy ${target.groupSize} ship` : 'single';
-  return `${friendlyCallsign}, Overlord, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.type})`;
+  return `${friendlyCallsign}, Overlord, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.callsign})`;
+}
+
+export function getWatchZoneRectCorners(
+  wz: Pick<WatchZone, 'lat' | 'lon' | 'widthNm' | 'heightNm' | 'angleDeg'>
+): GeoPoint[] {
+  const hw = Math.max(1, wz.widthNm) / 2;
+  const hh = Math.max(1, wz.heightNm) / 2;
+  // Local offsets (x = right/East when angle=0, y = up/North when angle=0)
+  const localCorners: [number, number][] = [
+    [-hw, hh],
+    [hw, hh],
+    [hw, -hh],
+    [-hw, -hh],
+  ];
+  return localCorners.map(([lx, ly]) => {
+    const r = Math.hypot(lx, ly);
+    const localAngleDeg = Math.atan2(lx, ly) * RAD_TO_DEG;
+    const trueBrg = normalizeAngle(wz.angleDeg + localAngleDeg);
+    return destinationPoint(wz.lat, wz.lon, trueBrg, r);
+  });
+}
+
+export function isPointInWatchZone(wz: WatchZone, lat: number, lon: number): boolean {
+  const dist = distanceNm(wz.lat, wz.lon, lat, lon);
+  if (wz.shape === 'RECTANGLE') {
+    const brg = bearingDeg(wz.lat, wz.lon, lat, lon);
+    const relRad = (brg - wz.angleDeg) * DEG_TO_RAD;
+    const localX = dist * Math.sin(relRad);
+    const localY = dist * Math.cos(relRad);
+    return Math.abs(localX) <= wz.widthNm / 2 && Math.abs(localY) <= wz.heightNm / 2;
+  }
+  return dist <= wz.radiusNm;
 }
 
 export function formatCoords(lat: number, lon: number): string {

@@ -64,7 +64,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
       const strength = (t.groupSize ?? 1) > 1 ? `heavy ${t.groupSize}-ship` : 'single';
       return `${label}, Bullseye ${formatBearing(be.bearingDeg)} / ${Math.round(
         be.rangeNm
-      )}, ${angels} thousand, track ${trackDir}, ${strength} (${t.type})`;
+      )}, ${angels} thousand, track ${trackDir}, ${strength} (${t.callsign})`;
     });
 
     const flightCalls = blueCap.map((blue) => {

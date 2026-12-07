@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Crosshair, LocateFixed, Minus, MousePointer, Plus, Radar, ShieldAlert } from 'lucide-react';
+import {
+  Circle,
+  Crosshair,
+  LocateFixed,
+  Minus,
+  MousePointer,
+  Plus,
+  Radar,
+  ShieldAlert,
+  Square,
+} from 'lucide-react';
 import {
   Airbase,
   BraaPin,
@@ -7,14 +17,20 @@ import {
   RadarTrack,
   ScopeSettings,
   WatchZone,
+  WatchZoneShape,
 } from '../types/gci';
 import {
+  bearingDeg,
   computeBraa,
   computeBullseye,
+  destinationPoint,
+  distanceNm,
   formatAltitudeShort,
   formatBearing,
   formatCoords,
   formatDistance,
+  getWatchZoneRectCorners,
+  normalizeAngle,
 } from '../utils/geo';
 import {
   getMapLayerDef,
@@ -27,6 +43,16 @@ import {
 } from '../utils/mapLayers';
 
 export type ScopeToolMode = 'PAN' | 'BRAA' | 'WATCH_ZONE';
+
+export interface NewWatchZoneSpec {
+  lat: number;
+  lon: number;
+  shape: WatchZoneShape;
+  radiusNm: number;
+  widthNm: number;
+  heightNm: number;
+  angleDeg: number;
+}
 
 interface RadarCanvasProps {
   centerLat: number;
@@ -41,13 +67,18 @@ interface RadarCanvasProps {
   watchZones: WatchZone[];
   tracks: RadarTrack[];
   selectedTrackId: string | null;
+  selectedWatchZoneId: string | null;
+  watchBubbleShape: WatchZoneShape;
   braaPins: BraaPin[];
   settings: ScopeSettings;
   toolMode: ScopeToolMode;
   onToolModeChange: (mode: ScopeToolMode) => void;
+  onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
   onSelectTrack: (trackId: string | null) => void;
+  onSelectWatchZone: (watchZoneId: string | null) => void;
   onAddBraaPin: (pin: Omit<BraaPin, 'id'>) => void;
-  onAddWatchZone: (lat: number, lon: number) => void;
+  onAddWatchZone: (zone: NewWatchZoneSpec) => void;
+  onUpdateWatchZone: (id: string, patch: Partial<WatchZone>) => void;
   onViewportChange: (centerLat: number, centerLon: number, scaleNm: number) => void;
   onResetView: () => void;
 }
@@ -63,6 +94,20 @@ interface DragBraaState {
   toTrack?: RadarTrack;
 }
 
+interface DragWatchCreateState {
+  shape: WatchZoneShape;
+  startLat: number;
+  startLon: number;
+  curLat: number;
+  curLon: number;
+  moved: boolean;
+}
+
+interface DragWatchEditState {
+  zoneId: string;
+  mode: 'MOVE' | 'PRIMARY' | 'WIDTH';
+}
+
 export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   centerLat,
   centerLon,
@@ -76,13 +121,18 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   watchZones,
   tracks,
   selectedTrackId,
+  selectedWatchZoneId,
+  watchBubbleShape,
   braaPins,
   settings,
   toolMode,
   onToolModeChange,
+  onWatchBubbleShapeChange,
   onSelectTrack,
+  onSelectWatchZone,
   onAddBraaPin,
   onAddWatchZone,
+  onUpdateWatchZone,
   onViewportChange,
   onResetView,
 }) => {
@@ -94,6 +144,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     lon: bullseye.lon,
   });
   const [hoveredTrackId, setHoveredTrackId] = useState<string | null>(null);
+
+  const viewportRef = useRef({ centerLat, centerLon, scaleNmPerScreen });
+  viewportRef.current = { centerLat, centerLon, scaleNmPerScreen };
 
   const tileCacheRef = useRef<
     Map<string, { img: HTMLImageElement; status: 'loading' | 'loaded' | 'error' }>
@@ -109,6 +162,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
   const [dragBraa, setDragBraa] = useState<DragBraaState | null>(null);
   const dragBraaRef = useRef<DragBraaState | null>(null);
+  const [dragWatchCreate, setDragWatchCreate] = useState<DragWatchCreateState | null>(null);
+  const dragWatchCreateRef = useRef<DragWatchCreateState | null>(null);
+  const dragWatchEditRef = useRef<DragWatchEditState | null>(null);
 
   // Resize observer
   useEffect(() => {
@@ -457,12 +513,12 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         }
       }
 
-      // 7. Watch Zones
+      // 6. Watch Zones (Circle & Rotated Rectangle) + Edit Handles & Creation Preview
       ctx.font = '600 10px "JetBrains Mono", monospace';
       for (const wz of watchZones) {
         if (!wz.enabled) continue;
         const wp = latLonToScreen(wz.lat, wz.lon);
-        const rPx = wz.radiusNm * pixelsPerNm;
+        const isSelectedZone = wz.id === selectedWatchZoneId;
         const breached = wz.breachedIds.length > 0;
         const strokeColor = breached ? pal.watchAlert : pal.watchOk;
         const fillColor = breached
@@ -474,23 +530,182 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           : 'rgba(245, 158, 11, 0.05)';
 
         ctx.save();
-        if (!breached) ctx.setLineDash([6, 4]);
-        ctx.beginPath();
-        ctx.arc(wp.x, wp.y, rPx, 0, Math.PI * 2);
-        ctx.fillStyle = fillColor;
-        ctx.fill();
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = breached ? 2 : 1.4;
-        ctx.stroke();
-        ctx.restore();
+        if (!breached && !isSelectedZone) ctx.setLineDash([6, 4]);
 
-        drawHaloText(
-          breached ? `ALERT: ${wz.label}` : wz.label,
-          wp.x - rPx * 0.45,
-          wp.y - rPx - 6,
-          strokeColor,
-          pal.halo
+        if (wz.shape === 'RECTANGLE') {
+          const corners = getWatchZoneRectCorners(wz).map((c) => latLonToScreen(c.lat, c.lon));
+          ctx.beginPath();
+          corners.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = fillColor;
+          ctx.fill();
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = breached || isSelectedZone ? 2 : 1.4;
+          ctx.stroke();
+
+          // Orientation tick from center to front edge
+          const frontGeo = destinationPoint(wz.lat, wz.lon, wz.angleDeg, wz.heightNm / 2);
+          const fp = latLonToScreen(frontGeo.lat, frontGeo.lon);
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(wp.x, wp.y);
+          ctx.lineTo(fp.x, fp.y);
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.restore();
+
+          const topPt = corners.reduce((best, pt) => (pt.y < best.y ? pt : best), corners[0]);
+          const lbl = breached
+            ? `ALERT: ${wz.label}`
+            : `${wz.label} (${Math.round(wz.widthNm)}×${Math.round(wz.heightNm)}NM · ${formatBearing(
+                wz.angleDeg
+              )}°)`;
+          drawHaloText(lbl, topPt.x - 24, topPt.y - 7, strokeColor, pal.halo);
+        } else {
+          const rPx = wz.radiusNm * pixelsPerNm;
+          ctx.beginPath();
+          ctx.arc(wp.x, wp.y, rPx, 0, Math.PI * 2);
+          ctx.fillStyle = fillColor;
+          ctx.fill();
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = breached || isSelectedZone ? 2 : 1.4;
+          ctx.stroke();
+          ctx.restore();
+
+          drawHaloText(
+            breached ? `ALERT: ${wz.label}` : wz.label,
+            wp.x - rPx * 0.45,
+            wp.y - rPx - 6,
+            strokeColor,
+            pal.halo
+          );
+        }
+
+        // Draw center dot; when selected, draw Move + Size/Angle Handles
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(wp.x, wp.y, isSelectedZone ? 5 : 3, 0, Math.PI * 2);
+        ctx.fillStyle = isSelectedZone ? pal.braa : strokeColor;
+        ctx.fill();
+        ctx.strokeStyle = pal.halo;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        if (isSelectedZone) {
+          if (wz.shape === 'RECTANGLE') {
+            const primGeo = destinationPoint(wz.lat, wz.lon, wz.angleDeg, wz.heightNm / 2);
+            const primPt = latLonToScreen(primGeo.lat, primGeo.lon);
+            const widthGeo = destinationPoint(
+              wz.lat,
+              wz.lon,
+              normalizeAngle(wz.angleDeg + 90),
+              wz.widthNm / 2
+            );
+            const widthPt = latLonToScreen(widthGeo.lat, widthGeo.lon);
+
+            for (const hPt of [primPt, widthPt]) {
+              ctx.beginPath();
+              ctx.arc(hPt.x, hPt.y, 5.5, 0, Math.PI * 2);
+              ctx.fillStyle = '#22D3EE';
+              ctx.fill();
+              ctx.strokeStyle = pal.halo;
+              ctx.lineWidth = 1.8;
+              ctx.stroke();
+            }
+          } else {
+            const rimGeo = destinationPoint(wz.lat, wz.lon, 0, wz.radiusNm);
+            const rimPt = latLonToScreen(rimGeo.lat, rimGeo.lon);
+            ctx.beginPath();
+            ctx.arc(rimPt.x, rimPt.y, 5.5, 0, Math.PI * 2);
+            ctx.fillStyle = '#22D3EE';
+            ctx.fill();
+            ctx.strokeStyle = pal.halo;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Live drag preview while placing a new Circle / Rectangle Watch Bubble
+      const activeWatchDrag = dragWatchCreateRef.current;
+      if (activeWatchDrag) {
+        const dragDistNm = distanceNm(
+          activeWatchDrag.startLat,
+          activeWatchDrag.startLon,
+          activeWatchDrag.curLat,
+          activeWatchDrag.curLon
         );
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = '#22D3EE';
+        ctx.fillStyle = 'rgba(34, 211, 238, 0.08)';
+        ctx.lineWidth = 1.8;
+
+        if (activeWatchDrag.shape === 'CIRCLE') {
+          const rNm = activeWatchDrag.moved ? Math.max(3, Math.min(250, dragDistNm)) : 25;
+          const cp = latLonToScreen(activeWatchDrag.startLat, activeWatchDrag.startLon);
+          const rPx = rNm * pixelsPerNm;
+          ctx.beginPath();
+          ctx.arc(cp.x, cp.y, rPx, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          drawHaloText(
+            `CIRCLE R ${Math.round(rNm)} NM`,
+            cp.x + 8,
+            cp.y - rPx - 6,
+            '#22D3EE',
+            pal.halo
+          );
+        } else {
+          const hNm = activeWatchDrag.moved ? Math.max(6, Math.min(300, dragDistNm)) : 20;
+          const wNm = activeWatchDrag.moved ? Math.max(6, Math.round(hNm * 0.55)) : 40;
+          const ang = activeWatchDrag.moved
+            ? normalizeAngle(
+                bearingDeg(
+                  activeWatchDrag.startLat,
+                  activeWatchDrag.startLon,
+                  activeWatchDrag.curLat,
+                  activeWatchDrag.curLon
+                )
+              )
+            : 0;
+          const midLat = activeWatchDrag.moved
+            ? (activeWatchDrag.startLat + activeWatchDrag.curLat) / 2
+            : activeWatchDrag.startLat;
+          const midLon = activeWatchDrag.moved
+            ? (activeWatchDrag.startLon + activeWatchDrag.curLon) / 2
+            : activeWatchDrag.startLon;
+          const corners = getWatchZoneRectCorners({
+            lat: midLat,
+            lon: midLon,
+            widthNm: wNm,
+            heightNm: hNm,
+            angleDeg: ang,
+          }).map((c) => latLonToScreen(c.lat, c.lon));
+
+          ctx.beginPath();
+          corners.forEach((pt, idx) => {
+            if (idx === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          });
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          const cp = latLonToScreen(midLat, midLon);
+          drawHaloText(
+            `RECT ${Math.round(wNm)}×${Math.round(hNm)} NM · ${formatBearing(ang)}°`,
+            cp.x - 40,
+            cp.y - 8,
+            '#22D3EE',
+            pal.halo
+          );
+        }
+        ctx.restore();
       }
 
       // 8. Bullseye Anchor Symbol
@@ -745,8 +960,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         const line3 = trk.type.split(' ')[0];
 
         if (trk.domain === 'GROUND' && !isSelected && !isHovered) {
-          if (settings.dataBlockDensity === 'FULL') {
-            drawHaloText(trk.role, pos.x + 9, pos.y + 3, color, pal.halo);
+          if (settings.dataBlockDensity !== 'MINIMAL') {
+            drawHaloText(trk.callsign, pos.x + 9, pos.y + 3, color, pal.halo);
           }
         } else if (settings.dataBlockDensity === 'FULL') {
           const w =
@@ -839,7 +1054,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         const altTxt = toTrack ? `FL${Math.round(toTrack.altitudeFt / 100).toString().padStart(3, '0')}` : 'GND';
         const aspectTxt = toTrack ? braa.aspectLabel : 'REF';
         const vcTxt = braa.closureKt !== null ? `Vc ${braa.closureKt > 0 ? '+' : ''}${braa.closureKt}` : '';
-        const text = `${brg}° / ${distTxt} · ${altTxt} · ${aspectTxt}${vcTxt ? ` · ${vcTxt}` : ''}`;
+        const tgtPrefix = toTrack ? `${toTrack.callsign} · ` : '';
+        const text = `${tgtPrefix}${brg}° / ${distTxt} · ${altTxt} · ${aspectTxt}${vcTxt ? ` · ${vcTxt}` : ''}`;
 
         ctx.save();
         ctx.font = '700 10.5px "JetBrains Mono", monospace';
@@ -910,6 +1126,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     watchZones,
     tracks,
     selectedTrackId,
+    selectedWatchZoneId,
     hoveredTrackId,
     braaPins,
     settings,
@@ -917,9 +1134,101 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     screenToLatLon,
     pixelsPerNm,
     dragBraa,
+    dragWatchCreate,
   ]);
 
+  // Native non-passive wheel listener for smooth mouse-centered zoom
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      const cur = viewportRef.current;
+      const curCosLat = Math.max(0.2, Math.cos(cur.centerLat * DEG_TO_RAD));
+      const curWorldPx = size.width * ((21600 * curCosLat) / Math.max(20, cur.scaleNmPerScreen));
+      const curMercX = lonToMercX(cur.centerLon);
+      const curMercY = latToMercY(cur.centerLat);
+
+      const cursorMx = curMercX + (sx - size.width / 2) / curWorldPx;
+      const cursorMy = curMercY + (sy - size.height / 2) / curWorldPx;
+
+      const factor = e.deltaY > 0 ? 1.14 : 0.88;
+      const nextScale = Math.max(25, Math.min(550, cur.scaleNmPerScreen * factor));
+
+      // Fixed-point refinement for exact mouse-anchor Mercator zoom
+      const estWorldPx = size.width * ((21600 * curCosLat) / nextScale);
+      const estCenterMy = cursorMy - (sy - size.height / 2) / estWorldPx;
+      const estCenterLat = Math.max(-80, Math.min(80, mercYToLat(estCenterMy)));
+      const newCosLat = Math.max(0.2, Math.cos(estCenterLat * DEG_TO_RAD));
+      const newWorldPx = size.width * ((21600 * newCosLat) / nextScale);
+
+      const nextCenterMx = cursorMx - (sx - size.width / 2) / newWorldPx;
+      const nextCenterMy = cursorMy - (sy - size.height / 2) / newWorldPx;
+      const nextLat = Math.max(-80, Math.min(80, mercYToLat(nextCenterMy)));
+      const nextLon = mercXToLon(nextCenterMx);
+
+      viewportRef.current = { centerLat: nextLat, centerLon: nextLon, scaleNmPerScreen: nextScale };
+      setCursorGeo({ lat: mercYToLat(cursorMy), lon: mercXToLon(cursorMx) });
+      onViewportChange(nextLat, nextLon, nextScale);
+    };
+
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [size.width, size.height, onViewportChange]);
+
   // Pointer handlers
+  const findWatchZoneHandle = (
+    sx: number,
+    sy: number
+  ): DragWatchEditState | null => {
+    if (selectedWatchZoneId) {
+      const sel = watchZones.find((w) => w.id === selectedWatchZoneId && w.enabled);
+      if (sel) {
+        if (sel.shape === 'RECTANGLE') {
+          const primGeo = destinationPoint(sel.lat, sel.lon, sel.angleDeg, sel.heightNm / 2);
+          const primPt = latLonToScreen(primGeo.lat, primGeo.lon);
+          if (Math.hypot(primPt.x - sx, primPt.y - sy) <= 14) {
+            return { zoneId: sel.id, mode: 'PRIMARY' };
+          }
+          const widthGeo = destinationPoint(
+            sel.lat,
+            sel.lon,
+            normalizeAngle(sel.angleDeg + 90),
+            sel.widthNm / 2
+          );
+          const widthPt = latLonToScreen(widthGeo.lat, widthGeo.lon);
+          if (Math.hypot(widthPt.x - sx, widthPt.y - sy) <= 14) {
+            return { zoneId: sel.id, mode: 'WIDTH' };
+          }
+        } else {
+          const rimGeo = destinationPoint(sel.lat, sel.lon, 0, sel.radiusNm);
+          const rimPt = latLonToScreen(rimGeo.lat, rimGeo.lon);
+          if (Math.hypot(rimPt.x - sx, rimPt.y - sy) <= 14) {
+            return { zoneId: sel.id, mode: 'PRIMARY' };
+          }
+        }
+        const cp = latLonToScreen(sel.lat, sel.lon);
+        if (Math.hypot(cp.x - sx, cp.y - sy) <= 14) {
+          return { zoneId: sel.id, mode: 'MOVE' };
+        }
+      }
+    }
+
+    for (const wz of watchZones) {
+      if (!wz.enabled) continue;
+      const cp = latLonToScreen(wz.lat, wz.lon);
+      if (Math.hypot(cp.x - sx, cp.y - sy) <= 11) {
+        return { zoneId: wz.id, mode: 'MOVE' };
+      }
+    }
+    return null;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -943,12 +1252,32 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     }
 
     if (e.button === 0 && toolMode === 'WATCH_ZONE') {
-      onAddWatchZone(geo.lat, geo.lon);
-      onToolModeChange('PAN');
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const state: DragWatchCreateState = {
+        shape: watchBubbleShape,
+        startLat: geo.lat,
+        startLon: geo.lon,
+        curLat: geo.lat,
+        curLon: geo.lon,
+        moved: false,
+      };
+      dragWatchCreateRef.current = state;
+      setDragWatchCreate(state);
       return;
     }
 
     if (e.button === 0) {
+      const nearestTrk = findNearestTrack(sx, sy, 14);
+      if (!nearestTrk) {
+        const handleHit = findWatchZoneHandle(sx, sy);
+        if (handleHit) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          onSelectWatchZone(handleHit.zoneId);
+          dragWatchEditRef.current = handleHit;
+          return;
+        }
+      }
+
       e.currentTarget.setPointerCapture(e.pointerId);
       panStateRef.current = {
         active: true,
@@ -984,6 +1313,50 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
+    if (dragWatchCreateRef.current) {
+      const cur = dragWatchCreateRef.current;
+      const startPt = latLonToScreen(cur.startLat, cur.startLon);
+      const moved = cur.moved || Math.hypot(sx - startPt.x, sy - startPt.y) > 10;
+      const next: DragWatchCreateState = {
+        ...cur,
+        curLat: geo.lat,
+        curLon: geo.lon,
+        moved,
+      };
+      dragWatchCreateRef.current = next;
+      setDragWatchCreate(next);
+      return;
+    }
+
+    if (dragWatchEditRef.current) {
+      const edit = dragWatchEditRef.current;
+      const wz = watchZones.find((w) => w.id === edit.zoneId);
+      if (wz) {
+        if (edit.mode === 'MOVE') {
+          onUpdateWatchZone(wz.id, { lat: geo.lat, lon: geo.lon });
+        } else if (edit.mode === 'PRIMARY') {
+          const dist = distanceNm(wz.lat, wz.lon, geo.lat, geo.lon);
+          if (wz.shape === 'CIRCLE') {
+            onUpdateWatchZone(wz.id, {
+              radiusNm: Math.max(3, Math.min(250, Math.round(dist))),
+            });
+          } else {
+            const ang = Math.round(normalizeAngle(bearingDeg(wz.lat, wz.lon, geo.lat, geo.lon)));
+            onUpdateWatchZone(wz.id, {
+              angleDeg: ang,
+              heightNm: Math.max(6, Math.min(300, Math.round(dist * 2))),
+            });
+          }
+        } else if (edit.mode === 'WIDTH') {
+          const dist = distanceNm(wz.lat, wz.lon, geo.lat, geo.lon);
+          onUpdateWatchZone(wz.id, {
+            widthNm: Math.max(6, Math.min(300, Math.round(dist * 2))),
+          });
+        }
+      }
+      return;
+    }
+
     if (panStateRef.current.active) {
       const dx = sx - panStateRef.current.startX;
       const dy = sy - panStateRef.current.startY;
@@ -994,6 +1367,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       const nextMy = latToMercY(panStateRef.current.startLat) - dy / worldPx;
       const nextLat = Math.max(-80, Math.min(80, mercYToLat(nextMy)));
       const nextLon = mercXToLon(nextMx);
+      viewportRef.current = { centerLat: nextLat, centerLon: nextLon, scaleNmPerScreen };
       onViewportChange(nextLat, nextLon, scaleNmPerScreen);
     }
   };
@@ -1027,21 +1401,62 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
+    if (dragWatchCreateRef.current) {
+      const d = dragWatchCreateRef.current;
+      const dragDistNm = distanceNm(d.startLat, d.startLon, d.curLat, d.curLon);
+
+      if (d.shape === 'CIRCLE') {
+        const radiusNm = d.moved ? Math.max(3, Math.min(250, Math.round(dragDistNm))) : 25;
+        onAddWatchZone({
+          lat: d.startLat,
+          lon: d.startLon,
+          shape: 'CIRCLE',
+          radiusNm,
+          widthNm: radiusNm * 2,
+          heightNm: radiusNm * 2,
+          angleDeg: 0,
+        });
+      } else {
+        const heightNm = d.moved ? Math.max(6, Math.min(300, Math.round(dragDistNm))) : 20;
+        const widthNm = d.moved ? Math.max(6, Math.round(heightNm * 0.55)) : 40;
+        const angleDeg = d.moved
+          ? Math.round(normalizeAngle(bearingDeg(d.startLat, d.startLon, d.curLat, d.curLon)))
+          : 0;
+        const lat = d.moved ? (d.startLat + d.curLat) / 2 : d.startLat;
+        const lon = d.moved ? (d.startLon + d.curLon) / 2 : d.startLon;
+        onAddWatchZone({
+          lat,
+          lon,
+          shape: 'RECTANGLE',
+          radiusNm: Math.round(Math.max(widthNm, heightNm) / 2),
+          widthNm,
+          heightNm,
+          angleDeg,
+        });
+      }
+
+      dragWatchCreateRef.current = null;
+      setDragWatchCreate(null);
+      onToolModeChange('PAN');
+      return;
+    }
+
+    if (dragWatchEditRef.current) {
+      dragWatchEditRef.current = null;
+      return;
+    }
+
     if (panStateRef.current.active) {
       const wasClick = !panStateRef.current.moved;
       panStateRef.current.active = false;
       if (wasClick) {
         const hit = findNearestTrack(sx, sy, 20);
         onSelectTrack(hit ? hit.id : null);
+        if (!hit) {
+          onSelectWatchZone(null);
+        }
       }
     }
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY > 0 ? 1.14 : 0.88;
-    const nextScale = Math.max(25, Math.min(550, scaleNmPerScreen * factor));
-    onViewportChange(centerLat, centerLon, nextScale);
   };
 
   const cursorBullseye = computeBullseye(
@@ -1069,7 +1484,6 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}
         className={`w-full h-full block ${
           toolMode === 'BRAA' || toolMode === 'WATCH_ZONE'
@@ -1081,7 +1495,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       />
 
       {/* Top-Left Scope Tool Overlay */}
-      <div className="absolute top-3 left-3 flex items-center gap-1.5 z-10">
+      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
         <div
           className={`flex items-center p-1 rounded-md border shadow-sm ${
             isLightHud
@@ -1129,12 +1543,54 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
                 ? 'hover:bg-slate-100'
                 : 'hover:bg-slate-800'
             }`}
-            title="Place 25 NM Threat Watch Bubble"
+            title="Place Circle or Rectangle Watch Bubble (Click or Drag to Size & Angle)"
           >
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Watch Bubble</span>
           </button>
         </div>
+
+        {/* Shape Selector when Watch Bubble Tool is Active */}
+        {toolMode === 'WATCH_ZONE' && (
+          <div
+            className={`flex items-center p-1 rounded-md border shadow-sm ${
+              isLightHud
+                ? 'bg-white/95 border-slate-300 text-slate-800'
+                : 'bg-slate-900/92 border-slate-700/80 text-slate-200'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onWatchBubbleShapeChange('CIRCLE')}
+              className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                watchBubbleShape === 'CIRCLE'
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : isLightHud
+                  ? 'hover:bg-slate-100'
+                  : 'hover:bg-slate-800'
+              }`}
+              title="Circle Watch Bubble"
+            >
+              <Circle className="w-3 h-3" />
+              <span>Circle</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onWatchBubbleShapeChange('RECTANGLE')}
+              className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                watchBubbleShape === 'RECTANGLE'
+                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  : isLightHud
+                  ? 'hover:bg-slate-100'
+                  : 'hover:bg-slate-800'
+              }`}
+              title="Rectangle Watch Bubble (Drag for Angle & Length)"
+            >
+              <Square className="w-3 h-3" />
+              <span>Rectangle</span>
+            </button>
+          </div>
+        )}
 
         <div
           className={`hidden xl:flex items-center px-2.5 py-1.5 rounded-md border text-[11px] font-mono shadow-sm ${
@@ -1143,7 +1599,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
               : 'bg-slate-900/90 border-slate-700/80 text-slate-300'
           }`}
         >
-          Right-drag for instant BRAA · Scroll to zoom
+          {toolMode === 'WATCH_ZONE'
+            ? watchBubbleShape === 'RECTANGLE'
+              ? 'Click or drag on scope to set center, length & angle'
+              : 'Click or drag on scope to set center & radius'
+            : 'Right-drag for instant BRAA · Scroll zooms to cursor'}
         </div>
       </div>
 

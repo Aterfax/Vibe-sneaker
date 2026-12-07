@@ -79,12 +79,18 @@ export interface Airbase {
   tacan?: string;
 }
 
+export type WatchZoneShape = 'CIRCLE' | 'RECTANGLE';
+
 export interface WatchZone {
   id: string;
   label: string;
+  shape: WatchZoneShape;
   lat: number;
   lon: number;
   radiusNm: number;
+  widthNm: number;
+  heightNm: number;
+  angleDeg: number;
   watchCoalition: Coalition | 'ALL';
   enabled: boolean;
   breachedIds: string[];

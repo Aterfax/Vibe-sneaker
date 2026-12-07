@@ -83,8 +83,8 @@ export const THEATERS: TheaterData[] = [
       { id: 'ab-mozdok', name: 'Mozdok', icao: 'XRMF', coalition: 'RED', lat: 43.79, lon: 44.6, elevationFt: 510, runwayHdg: 84 },
     ],
     initialWatchZones: [
-      { id: 'wz-awacs', label: 'AWACS Sanctuary', lat: 41.78, lon: 40.85, radiusNm: 35, watchCoalition: 'RED', enabled: true, breachedIds: [] },
-      { id: 'wz-senaki', label: 'Senaki Approach Bubble', lat: 42.24, lon: 42.05, radiusNm: 25, watchCoalition: 'RED', enabled: true, breachedIds: [] },
+      { id: 'wz-awacs', label: 'AWACS Sanctuary', shape: 'CIRCLE', lat: 41.78, lon: 40.85, radiusNm: 35, widthNm: 60, heightNm: 40, angleDeg: 0, watchCoalition: 'RED', enabled: true, breachedIds: [] },
+      { id: 'wz-senaki', label: 'Senaki Approach Bubble', shape: 'CIRCLE', lat: 42.24, lon: 42.05, radiusNm: 25, widthNm: 45, heightNm: 30, angleDeg: 0, watchCoalition: 'RED', enabled: true, breachedIds: [] },
     ],
     initialTracks: [
       {
@@ -429,7 +429,7 @@ export const THEATERS: TheaterData[] = [
       { id: 'ab-havadarya', name: 'Havadarya', icao: 'OIKP', coalition: 'RED', lat: 27.16, lon: 56.17, elevationFt: 30, runwayHdg: 80 },
     ],
     initialWatchZones: [
-      { id: 'wz-csg', label: 'CVN-71 Force Protection', lat: 25.75, lon: 55.35, radiusNm: 32, watchCoalition: 'RED', enabled: true, breachedIds: [] },
+      { id: 'wz-csg', label: 'CVN-71 Force Protection', shape: 'CIRCLE', lat: 25.75, lon: 55.35, radiusNm: 32, widthNm: 60, heightNm: 35, angleDeg: 0, watchCoalition: 'RED', enabled: true, breachedIds: [] },
     ],
     initialTracks: [
       {
@@ -640,7 +640,7 @@ export const THEATERS: TheaterData[] = [
       { id: 'ab-tiyas', name: 'Tiyas T4', icao: 'OS59', coalition: 'RED', lat: 34.52, lon: 37.63, elevationFt: 1790, runwayHdg: 84 },
     ],
     initialWatchZones: [
-      { id: 'wz-cyprus', label: 'Cyprus East ADIZ', lat: 35.05, lon: 34.3, radiusNm: 30, watchCoalition: 'RED', enabled: true, breachedIds: [] },
+      { id: 'wz-cyprus', label: 'Cyprus East ADIZ', shape: 'CIRCLE', lat: 35.05, lon: 34.3, radiusNm: 30, widthNm: 55, heightNm: 30, angleDeg: 0, watchCoalition: 'RED', enabled: true, breachedIds: [] },
     ],
     initialTracks: [
       {

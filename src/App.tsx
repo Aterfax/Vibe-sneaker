@@ -5,7 +5,7 @@ import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
 import { LeftControlPanel } from './components/LeftControlPanel';
 import { MissionRibbon } from './components/MissionRibbon';
 import { PictureModal } from './components/PictureModal';
-import { RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
+import { NewWatchZoneSpec, RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
 import { RightInspectorPanel } from './components/RightInspectorPanel';
 import { ServerManagerModal } from './components/ServerManagerModal';
 import { ThreatMatrixView } from './components/ThreatMatrixView';
@@ -23,11 +23,12 @@ import {
   TrackProximityAlert,
   TrackRadiusConfig,
   WatchZone,
+  WatchZoneShape,
 } from './types/gci';
 import { parseAcmiText, StreamingAcmiSession } from './utils/acmiParser';
 import { playGciChime } from './utils/audioAlerts';
 import { bearingDeg, distanceNm } from './utils/geo';
-import { formatSimZulu, stepSimulationTracks } from './utils/simEngine';
+import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
 
 const ACTIVE_SERVER_STORAGE_KEY = 'overlord_gci_active_server_v4';
 
@@ -232,6 +233,8 @@ export default function App() {
 
   const [settings, setSettings] = useState<ScopeSettings>(DEFAULT_SETTINGS);
   const [toolMode, setToolMode] = useState<ScopeToolMode>('PAN');
+  const [watchBubbleShape, setWatchBubbleShape] = useState<WatchZoneShape>('CIRCLE');
+  const [selectedWatchZoneId, setSelectedWatchZoneId] = useState<string | null>(null);
   const [pictureOpen, setPictureOpen] = useState<boolean>(false);
   const [importOpen, setImportOpen] = useState<boolean>(false);
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
@@ -256,6 +259,7 @@ export default function App() {
       setCenterLon(targetTheater.centerLon);
       setScaleNm(targetTheater.defaultScaleNmPerScreen);
       setWatchZones(targetTheater.initialWatchZones);
+      setSelectedWatchZoneId(null);
       setBraaPins([]);
       setTrackRadii({});
       setSimTimeSec(0);
@@ -303,6 +307,17 @@ export default function App() {
 
     const applyLiveSessionUpdate = (updatedTracks: RadarTrack[]) => {
       setTracks(updatedTracks);
+      const { nextWatchZones, newEvents } = evaluateWatchZones(
+        updatedTracks,
+        watchZonesRef.current,
+        formatSimZulu(0),
+        `live-${Date.now()}`
+      );
+      setWatchZones(nextWatchZones);
+      if (newEvents.length > 0) {
+        setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
+        if (audioAlertsRef.current) playGciChime('CRITICAL');
+      }
       const be = session.getBullseye();
       if (be) {
         setLiveBullseye({ name: 'BULLSEYE', lat: be.lat, lon: be.lon });
@@ -465,7 +480,19 @@ export default function App() {
       if (mission.frames[i].timeSec <= timeSec) chosen = mission.frames[i];
       else break;
     }
-    setTracks(Array.from(chosen.tracks.values()));
+    const frameTracks = Array.from(chosen.tracks.values());
+    setTracks(frameTracks);
+    const { nextWatchZones, newEvents } = evaluateWatchZones(
+      frameTracks,
+      watchZonesRef.current,
+      formatSimZulu(timeSec),
+      `acmi-${Math.round(timeSec)}`
+    );
+    setWatchZones(nextWatchZones);
+    if (newEvents.length > 0) {
+      setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
+      if (audioAlertsRef.current) playGciChime('CRITICAL');
+    }
   }, []);
 
   // Simulation & Hack Timer Loop
@@ -654,24 +681,56 @@ export default function App() {
     setBraaPins((prev) => [{ ...pin, id: `braa-${Date.now()}-${Math.random()}` }, ...prev].slice(0, 8));
   }, []);
 
+  const tracksRef = useRef(tracksWithRadii);
+  tracksRef.current = tracksWithRadii;
+
   const handleAddWatchZone = useCallback(
-    (lat: number, lon: number) => {
+    (spec: NewWatchZoneSpec) => {
       const idx = watchZones.length + 1;
-      setWatchZones((prev) => [
-        ...prev,
-        {
-          id: `wz-${Date.now()}`,
-          label: `Watch Sector ${idx}`,
-          lat,
-          lon,
-          radiusNm: 25,
-          watchCoalition: 'RED',
-          enabled: true,
-          breachedIds: [],
-        },
-      ]);
+      const newZone: WatchZone = {
+        id: `wz-${Date.now()}`,
+        label: `Watch Sector ${idx}`,
+        shape: spec.shape,
+        lat: spec.lat,
+        lon: spec.lon,
+        radiusNm: spec.radiusNm,
+        widthNm: spec.widthNm,
+        heightNm: spec.heightNm,
+        angleDeg: spec.angleDeg,
+        watchCoalition: 'RED',
+        enabled: true,
+        breachedIds: [],
+      };
+      const { nextWatchZones } = evaluateWatchZones(
+        tracksRef.current,
+        [newZone],
+        formatSimZulu(simTimeSec),
+        `wz-add-${Date.now()}`
+      );
+      setWatchZones((prev) => [...prev, nextWatchZones[0] ?? newZone]);
+      setSelectedWatchZoneId(newZone.id);
     },
-    [watchZones.length]
+    [watchZones.length, simTimeSec]
+  );
+
+  const handleUpdateWatchZone = useCallback(
+    (id: string, patch: Partial<WatchZone>) => {
+      setWatchZones((prev) =>
+        prev.map((w) => {
+          if (w.id !== id) return w;
+          const updated = { ...w, ...patch };
+          if (!updated.enabled) return { ...updated, breachedIds: [] };
+          const { nextWatchZones } = evaluateWatchZones(
+            tracksRef.current,
+            [updated],
+            formatSimZulu(simTimeSec),
+            `wz-upd-${Date.now()}`
+          );
+          return nextWatchZones[0] ?? updated;
+        })
+      );
+    },
+    [simTimeSec]
   );
 
   const handleToggleWatchTrack = useCallback((id: string) => {
@@ -807,6 +866,8 @@ export default function App() {
           <LeftControlPanel
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
+            selectedWatchZoneId={selectedWatchZoneId}
+            watchBubbleShape={watchBubbleShape}
             bullseye={activeBullseye}
             magneticVarDeg={theater.magneticVarDeg}
             settings={settings}
@@ -819,6 +880,17 @@ export default function App() {
                 setCenterLon(t.lon);
               }
             }}
+            onSelectWatchZone={(id) => {
+              setSelectedWatchZoneId(id);
+              if (id) {
+                const wz = watchZones.find((w) => w.id === id);
+                if (wz) {
+                  setCenterLat(wz.lat);
+                  setCenterLon(wz.lon);
+                }
+              }
+            }}
+            onWatchBubbleShapeChange={setWatchBubbleShape}
             onToggleWatchTrack={handleToggleWatchTrack}
             onUpdateSettings={handleUpdateSettings}
             onToggleWatchZone={(id) =>
@@ -826,9 +898,11 @@ export default function App() {
                 prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
               )
             }
-            onDeleteWatchZone={(id) =>
-              setWatchZones((prev) => prev.filter((w) => w.id !== id))
-            }
+            onUpdateWatchZone={handleUpdateWatchZone}
+            onDeleteWatchZone={(id) => {
+              setWatchZones((prev) => prev.filter((w) => w.id !== id));
+              setSelectedWatchZoneId((prev) => (prev === id ? null : prev));
+            }}
           />
 
           <RadarCanvas
@@ -844,13 +918,18 @@ export default function App() {
             watchZones={watchZones}
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
+            selectedWatchZoneId={selectedWatchZoneId}
+            watchBubbleShape={watchBubbleShape}
             braaPins={braaPins}
             settings={settings}
             toolMode={toolMode}
             onToolModeChange={setToolMode}
+            onWatchBubbleShapeChange={setWatchBubbleShape}
             onSelectTrack={setSelectedTrackId}
+            onSelectWatchZone={setSelectedWatchZoneId}
             onAddBraaPin={handleAddBraaPin}
             onAddWatchZone={handleAddWatchZone}
+            onUpdateWatchZone={handleUpdateWatchZone}
             onViewportChange={(lat, lon, scale) => {
               setCenterLat(lat);
               setCenterLon(lon);
