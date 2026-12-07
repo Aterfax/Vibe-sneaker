@@ -31,6 +31,7 @@ import {
   formatMGRS,
 } from '../src/utils/coords.ts';
 import { sanitizeSettings } from '../src/utils/operatorState.ts';
+import { THEATERS } from '../src/data/theaters/index.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
 function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
@@ -337,5 +338,34 @@ describe('display toggle settings sanitisation', () => {
     assert.equal(cleaned.trailLength, 60);
     assert.equal(sanitizeSettings({ trailLength: -5 }, { ...defaults }).trailLength, 0);
     assert.equal(sanitizeSettings({ trailLength: 12.6 }, { ...defaults }).trailLength, 13);
+  });
+});
+
+describe('theatre support', () => {
+  test('all DCS theatres present with sane data', () => {
+    const ids = THEATERS.map((t) => t.id);
+    assert.equal(new Set(ids).size, ids.length);
+    for (const id of [
+      'caucasus', 'persian-gulf', 'syria', 'afghanistan', 'falklands',
+      'kola', 'marianas', 'nevada', 'normandy', 'sinai', 'the-channel',
+    ]) {
+      assert.ok(ids.includes(id), `missing theatre ${id}`);
+    }
+    for (const t of THEATERS) {
+      assert.ok(t.centerLat >= -90 && t.centerLat <= 90, t.id);
+      assert.ok(t.centerLon >= -180 && t.centerLon <= 180, t.id);
+      assert.ok(Math.abs(t.magneticVarDeg) <= 30, t.id);
+      assert.ok(t.defaultScaleNmPerScreen > 0, t.id);
+      assert.ok(t.airbases.length > 0, `${t.id} has airbases`);
+      const abIds = t.airbases.map((a) => a.id);
+      assert.equal(new Set(abIds).size, abIds.length, `${t.id} airbase ids unique`);
+      for (const ab of t.airbases) {
+        assert.ok(ab.lat >= -90 && ab.lat <= 90, `${t.id}/${ab.name} lat`);
+        assert.ok(ab.lon >= -180 && ab.lon <= 180, `${t.id}/${ab.name} lon`);
+        // Airbase within ~15 degrees of theatre centre (catches transposed coords)
+        assert.ok(Math.abs(ab.lat - t.centerLat) < 15, `${t.id}/${ab.name} lat near centre`);
+        assert.ok(Math.abs(ab.lon - t.centerLon) < 20, `${t.id}/${ab.name} lon near centre`);
+      }
+    }
   });
 });

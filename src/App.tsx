@@ -10,7 +10,7 @@ import { RightInspectorPanel } from './components/RightInspectorPanel';
 import { ScratchPad } from './components/ScratchPad';
 import { ServerManagerModal } from './components/ServerManagerModal';
 import { ThreatMatrixView } from './components/ThreatMatrixView';
-import { THEATERS } from './data/theaters';
+import { THEATERS } from './data/theaters/index';
 import {
   AcmiMission,
   BraaPin,
