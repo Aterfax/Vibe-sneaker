@@ -4,6 +4,7 @@ import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
 import { GuidedTour, TourStepId } from './components/GuidedTour';
 import { LeftControlPanel, LeftPanelTab } from './components/LeftControlPanel';
+import { ExplorerViewport, MapExplorerView } from './components/MapExplorerView';
 import { MissionRibbon } from './components/MissionRibbon';
 import { PictureModal } from './components/PictureModal';
 import { NewWatchZoneSpec, RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
@@ -232,10 +233,15 @@ export default function App() {
     setSelectedTrackId(primaryId ?? ids[ids.length - 1] ?? null);
   }, []);
 
-  // Escape clears the selection (unless typing in a field).
+  // Escape clears the selection (unless typing in a field). In the Map
+  // Explorer, Escape clears only the airbase selection (handled there);
+  // the operational selection must survive exploring.
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (activeViewRef.current === 'EXPLORER') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -318,6 +324,26 @@ export default function App() {
   const [centerLat, setCenterLat] = useState<number>(theater.centerLat);
   const [centerLon, setCenterLon] = useState<number>(theater.centerLon);
   const [scaleNm, setScaleNm] = useState<number>(theater.defaultScaleNmPerScreen);
+
+  // Map Explorer state: session-only, independent of the feed theatre and
+  // viewport so exploring never disturbs the operational picture.
+  const [explorerTheaterId, setExplorerTheaterId] = useState<string>(theater.id);
+  const [explorerViewport, setExplorerViewport] = useState<ExplorerViewport>({
+    centerLat: theater.centerLat,
+    centerLon: theater.centerLon,
+    scaleNm: theater.defaultScaleNmPerScreen,
+  });
+  const [explorerAirbaseId, setExplorerAirbaseId] = useState<string | null>(null);
+  const handleExplorerTheaterChange = useCallback((theaterId: string) => {
+    const next = THEATERS.find((th) => th.id === theaterId) ?? THEATERS[0];
+    setExplorerTheaterId(next.id);
+    setExplorerViewport({
+      centerLat: next.centerLat,
+      centerLon: next.centerLon,
+      scaleNm: next.defaultScaleNmPerScreen,
+    });
+    setExplorerAirbaseId(null);
+  }, []);
 
   // Simulation / Telemetry State
   const [tracks, setTracks] = useState<RadarTrack[]>(() =>
@@ -484,6 +510,10 @@ export default function App() {
         break;
       case 'threats':
         setActiveView('THREATS');
+        setMobilePanel(null);
+        break;
+      case 'explorer':
+        setActiveView('EXPLORER');
         setMobilePanel(null);
         break;
       case 'contacts':
@@ -1547,6 +1577,19 @@ export default function App() {
             if (trackId) selectSingleTrack(trackId);
             setActiveView('SCOPE');
           }}
+        />
+      )}
+
+      {activeView === 'EXPLORER' && (
+        <MapExplorerView
+          settings={settings}
+          theaterId={explorerTheaterId}
+          viewport={explorerViewport}
+          selectedAirbaseId={explorerAirbaseId}
+          watchZonesByTheater={zonesByTheater}
+          onTheaterChange={handleExplorerTheaterChange}
+          onViewportChange={setExplorerViewport}
+          onSelectAirbase={setExplorerAirbaseId}
         />
       )}
 
