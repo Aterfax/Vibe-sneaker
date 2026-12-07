@@ -1422,7 +1422,7 @@ export default function App() {
             coastlines={acmiMission ? [] : theater.coastlines}
             ridges={acmiMission ? [] : theater.ridges}
             airways={acmiMission ? [] : theater.airways}
-            airbases={acmiMission || activeServer.kind !== 'LOCAL_SIM' ? [] : theater.airbases}
+            airbases={acmiMission ? [] : theater.airbases}
             watchZones={watchZones}
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
