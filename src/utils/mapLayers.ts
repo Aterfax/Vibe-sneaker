@@ -79,6 +79,16 @@ export const MAP_LAYERS: MapLayerDefinition[] = [
     swatchBg: '#D3D9CE',
   },
   {
+    id: 'maplibre-3d',
+    label: '3D Terrain (MapLibre GL)',
+    shortLabel: '3D Terrain',
+    shade: 'dark',
+    urlTemplate: null,
+    attribution: 'Esri, Maxar, Earthstar Geographics | Terrain: AWS Terrain Tiles',
+    description: 'Pitched 3D terrain view with tracks at altitude and ground stalks',
+    swatchBg: '#16283F',
+  },
+  {
     id: 'vector-radar',
     label: 'Tactical Vector Scope',
     shortLabel: 'Vector Only',

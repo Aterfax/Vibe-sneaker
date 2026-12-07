@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { RadarTrack, WatchZone } from '../src/types/gci';
+import {
+  buildAirbaseFeatures,
+  buildRangeRingFeatures,
+  buildThreatRingFeatures,
+  buildTrackFeatures,
+  buildTrailFeatures,
+  buildWatchZoneFeatures,
+  circleRing,
+  scaleNmToZoom,
+  zoomToScaleNm,
+} from '../src/utils/maplibre3d';
+
+const track = (patch: Partial<RadarTrack>): RadarTrack => ({
+  id: 't1',
+  callsign: 'VIPER 1',
+  type: 'F-16CM',
+  coalition: 'BLUE',
+  domain: 'AIR',
+  role: 'FIGHTER',
+  lat: 42,
+  lon: 42,
+  altitudeFt: 25000,
+  speedKt: 450,
+  headingDeg: 90,
+  verticalFpm: 0,
+  history: [
+    { lat: 41.9, lon: 41.9, altFt: 24000, t: 0 },
+    { lat: 41.95, lon: 41.95, altFt: 24500, t: 10 },
+  ],
+  ...patch,
+});
+
+test('scale <-> zoom round-trips and respects closer-zoom floor', () => {
+  for (const scale of [4, 12, 60, 200, 550]) {
+    const zoom = scaleNmToZoom(scale, 42, 1400);
+    const back = zoomToScaleNm(zoom, 42, 1400);
+    assert.ok(Math.abs(back - scale) / scale < 0.01, `${scale} -> ${zoom} -> ${back}`);
+  }
+  // 4 NM viewport needs roughly z13-15; 550 NM roughly z6-8.
+  assert.ok(scaleNmToZoom(4, 42, 1400) > 12.5);
+  assert.ok(scaleNmToZoom(550, 42, 1400) < 9);
+  assert.equal(zoomToScaleNm(20, 42, 1400), 4);
+  assert.equal(zoomToScaleNm(0, 42, 1400), 550);
+});
+
+test('track features label air tracks only unless selected/watched', () => {
+  const tracks = [
+    track({ id: 'air' }),
+    track({ id: 'gnd', domain: 'GROUND', callsign: 'SAM 1' }),
+    track({ id: 'gnd-sel', domain: 'GROUND', callsign: 'SAM 2' }),
+  ];
+  const fc = buildTrackFeatures(tracks, {
+    selectedIds: new Set(['gnd-sel']),
+    primaryId: 'gnd-sel',
+    showIcons: true,
+    showLabels: true,
+  });
+  const byId = Object.fromEntries(fc.features.map((f) => [f.properties.id, f.properties]));
+  assert.match(String(byId.air.label), /VIPER 1\nFL250/);
+  assert.equal(byId.gnd.label, '');
+  assert.match(String(byId['gnd-sel'].label), /SAM 2/);
+  assert.equal(byId['gnd-sel'].primary, 1);
+
+  const hidden = buildTrackFeatures(tracks, {
+    selectedIds: new Set(),
+    primaryId: null,
+    showIcons: false,
+    showLabels: false,
+  });
+  assert.ok(hidden.features.every((f) => f.properties.label === '' && f.properties.showIcon === 0));
+});
+
+test('trails only for air tracks with history, capped by trailLength', () => {
+  const fc = buildTrailFeatures(
+    [track({ id: 'a' }), track({ id: 'g', domain: 'GROUND' }), track({ id: 'h', history: [] })],
+    25
+  );
+  assert.equal(fc.features.length, 1);
+  assert.equal(buildTrailFeatures([track({})], 0).features.length, 0);
+});
+
+test('circle ring is closed and roughly the right radius', () => {
+  const ring = circleRing(42, 42, 60, 36);
+  assert.deepEqual(ring[0], ring[ring.length - 1]);
+  const maxLat = Math.max(...ring.map(([, lat]) => lat));
+  assert.ok(Math.abs(maxLat - 43) < 0.05); // 60 NM = 1 degree of latitude
+});
+
+test('range rings, watch zones, airbases, threat cap', () => {
+  const rings = buildRangeRingFeatures({ name: 'BULLSEYE', lat: 42, lon: 42 }, 25);
+  assert.equal(rings.features.length, 7);
+  assert.equal(rings.features[0].properties.kind, 'bullseye');
+
+  const zone: WatchZone = {
+    id: 'z1', label: 'CAP', shape: 'RECTANGLE', lat: 42, lon: 42,
+    radiusNm: 20, widthNm: 40, heightNm: 20, angleDeg: 30,
+    watchCoalition: 'RED', enabled: true, breachedIds: ['x'],
+  };
+  const zones = buildWatchZoneFeatures([zone, { ...zone, id: 'z2', enabled: false }]);
+  assert.equal(zones.features.length, 1);
+  assert.equal(zones.features[0].properties.alert, 1);
+
+  const abs = buildAirbaseFeatures(
+    [{ id: 'ab1', name: 'Batumi', icao: 'UGSB', coalition: 'BLUE', lat: 41.6, lon: 41.6, elevationFt: 105, runwayHdg: 126 }],
+    'ab1'
+  );
+  assert.equal(abs.features[0].properties.name, 'UGSB Batumi');
+  assert.equal(abs.features[0].properties.selected, 1);
+
+  const many = Array.from({ length: 150 }, (_, i) =>
+    track({ id: `r${i}`, coalition: 'RED', threatRadiusNm: 40, lat: 42 + i * 0.01 })
+  );
+  assert.equal(buildThreatRingFeatures(many, 42, 42).features.length, 100);
+});

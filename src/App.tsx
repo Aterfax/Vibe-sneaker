@@ -1,4 +1,4 @@
-import { SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SetStateAction, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AcmiImportModal } from './components/AcmiImportModal';
 import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
@@ -12,6 +12,9 @@ import { RightInspectorPanel } from './components/RightInspectorPanel';
 import { ScratchPad } from './components/ScratchPad';
 import { ServerManagerModal } from './components/ServerManagerModal';
 import { ThreatMatrixView } from './components/ThreatMatrixView';
+
+// MapLibre GL is ~800 KB; only load it when the 3D layer is selected.
+const MapLibreScope = lazy(() => import('./components/MapLibreScope'));
 import { THEATERS } from './data/theaters/index';
 import {
   AcmiMission,
@@ -1443,6 +1446,34 @@ export default function App() {
           />
           </div>
 
+          {settings.mapLayer === 'maplibre-3d' ? (
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center bg-slate-950 text-xs uppercase tracking-widest text-slate-300">
+                  Loading 3D terrain…
+                </div>
+              }
+            >
+              <MapLibreScope
+                centerLat={centerLat}
+                centerLon={centerLon}
+                scaleNmPerScreen={scaleNm}
+                bullseye={activeBullseye}
+                airbases={acmiMission ? [] : theater.airbases}
+                watchZones={watchZones}
+                tracks={tracksWithRadii}
+                selectedTrackId={selectedTrackId}
+                selectedTrackIds={selectedTrackIds}
+                settings={settings}
+                onSelectTrack={handleSelectTrack}
+                onViewportChange={(lat, lon, scale) => {
+                  setCenterLat(lat);
+                  setCenterLon(lon);
+                  setScaleNm(scale);
+                }}
+              />
+            </Suspense>
+          ) : (
           <RadarCanvas
             centerLat={centerLat}
             centerLon={centerLon}
@@ -1480,6 +1511,7 @@ export default function App() {
               setScaleNm(theater.defaultScaleNmPerScreen);
             }}
           />
+          )}
 
           <div
             className={
