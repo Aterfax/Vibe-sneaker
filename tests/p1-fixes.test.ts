@@ -378,6 +378,8 @@ describe('operator state persistence', () => {
       trackRadiiByTheater: {
         caucasus: { 'blue-1': { warningRadiusNm: 30, threatRadiusNm: 15 } },
       },
+      trackTagsByTheater: { caucasus: { 'blue-1': ['cap'] } },
+      profiles: [{ id: 'p1', name: 'CAP', tags: ['cap'], warningRadiusNm: 40 }],
       watchedIds: ['blue-1', 'red-1'],
     };
     saveOperatorState(state, storage);

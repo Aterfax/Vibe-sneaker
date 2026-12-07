@@ -19,9 +19,12 @@ import {
   WatchZone,
   WatchZoneShape,
   CoordinateFormat,
+  TagProfile,
 } from '../types/gci';
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
+import { ProfileManager } from './ProfileManager';
+import { matchesTagSearch, tagSearchQuery } from '../utils/profiles';
 
 interface LeftControlPanelProps {
   tracks: RadarTrack[];
@@ -32,6 +35,9 @@ interface LeftControlPanelProps {
   magneticVarDeg: number;
   settings: ScopeSettings;
   watchZones: WatchZone[];
+  trackTags: Record<string, string[]>;
+  profiles: TagProfile[];
+  onProfilesChange: (profiles: TagProfile[]) => void;
   onSelectTrack: (id: string) => void;
   onSelectWatchZone: (id: string | null) => void;
   onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
@@ -51,6 +57,9 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   magneticVarDeg,
   settings,
   watchZones,
+  trackTags,
+  profiles,
+  onProfilesChange,
   onSelectTrack,
   onSelectWatchZone,
   onWatchBubbleShapeChange,
@@ -72,6 +81,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
         if (coalitionFilter !== 'ALL' && t.coalition !== coalitionFilter) return false;
         if (domainFilter !== 'ALL' && t.domain !== domainFilter) return false;
         if (!q) return true;
+        const tagQuery = tagSearchQuery(search);
+        if (tagQuery) return matchesTagSearch(trackTags[t.id] ?? [], tagQuery);
         return (
           t.callsign.toLowerCase().includes(q) ||
           t.type.toLowerCase().includes(q) ||
@@ -84,7 +95,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
         if (a.coalition !== b.coalition) return a.coalition.localeCompare(b.coalition);
         return b.altitudeFt - a.altitudeFt;
       });
-  }, [tracks, search, coalitionFilter, domainFilter]);
+  }, [tracks, search, coalitionFilter, domainFilter, trackTags]);
 
   const counts = useMemo(() => {
     let blue = 0;
@@ -135,7 +146,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Filter unit name, platform..."
+                placeholder="Filter unit, platform, @tag..."
                 className="w-full pl-8 pr-3 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500"
               />
             </div>
@@ -457,6 +468,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
               ))}
             </div>
           </div>
+
+          <ProfileManager profiles={profiles} onProfilesChange={onProfilesChange} />
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center justify-between mb-2">

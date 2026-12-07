@@ -20,6 +20,7 @@ import {
   ScopeSettings,
   ServerConnectionState,
   TacticalEvent,
+  TagProfile,
   TargetServerProfile,
   TheaterData,
   TrackProximityAlert,
@@ -36,6 +37,7 @@ import {
   serializeOperatorState,
 } from './utils/operatorState';
 import { playGciChime } from './utils/audioAlerts';
+import { effectiveRadii, normalizeTags } from './utils/profiles';
 import { computeTrackAlerts, elapsedStepSec } from './utils/scopePerf';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
 
@@ -238,6 +240,8 @@ export default function App() {
   // not wipe watch zones, WR/TR rings, settings or watched tracks.
   const [zonesByTheater, setZonesByTheater] = useState(INITIAL_OPERATOR_STATE.watchZonesByTheater);
   const [radiiByTheater, setRadiiByTheater] = useState(INITIAL_OPERATOR_STATE.trackRadiiByTheater);
+  const [tagsByTheater, setTagsByTheater] = useState(INITIAL_OPERATOR_STATE.trackTagsByTheater);
+  const [profiles, setProfiles] = useState<TagProfile[]>(INITIAL_OPERATOR_STATE.profiles);
   const [watchedIds, setWatchedIds] = useState<Set<string>>(seededWatchedIds);
 
   const watchZones = useMemo(
@@ -257,6 +261,22 @@ export default function App() {
   const trackRadii = useMemo(
     () => radiiByTheater[theater.id] ?? {},
     [radiiByTheater, theater.id]
+  );
+  const trackTags = useMemo(
+    () => tagsByTheater[theater.id] ?? {},
+    [tagsByTheater, theater.id]
+  );
+  const handleSetTrackTags = useCallback(
+    (trackId: string, tags: string[]) => {
+      const normalized = normalizeTags(tags).slice(0, 20);
+      setTagsByTheater((prev) => {
+        const current = { ...(prev[theater.id] ?? {}) };
+        if (normalized.length === 0) delete current[trackId];
+        else current[trackId] = normalized;
+        return { ...prev, [theater.id]: current };
+      });
+    },
+    [theater.id]
   );
   const setTrackRadii = useCallback(
     (action: SetStateAction<Record<string, TrackRadiusConfig>>) => {
@@ -358,6 +378,8 @@ export default function App() {
       settings,
       watchZonesByTheater: zonesByTheater,
       trackRadiiByTheater: radiiByTheater,
+      trackTagsByTheater: tagsByTheater,
+      profiles,
       watchedIds: [...watchedIds],
     };
     const serialized = serializeOperatorState(state);
@@ -365,7 +387,7 @@ export default function App() {
       lastSavedOperatorStateRef.current = serialized;
       saveOperatorState(state);
     }
-  }, [settings, zonesByTheater, radiiByTheater, watchedIds]);
+  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, profiles, watchedIds]);
 
   // Real wall clock, always ticking: drives the ZULU and LOCAL clocks in
   // every mode. The MISSION clock is separate (feed/sim/recording time).
@@ -766,15 +788,15 @@ export default function App() {
   const tracksWithRadii = useMemo(
     () =>
       applyWatchedIds(tracks, watchedIds).map((t) => {
-        const cfg = trackRadii[t.id];
-        if (!cfg) return t;
+        const cfg = effectiveRadii(trackRadii[t.id], trackTags[t.id] ?? [], profiles);
+        if (!cfg.warningRadiusNm && !cfg.threatRadiusNm) return t;
         return {
           ...t,
           warningRadiusNm: cfg.warningRadiusNm,
           threatRadiusNm: cfg.threatRadiusNm,
         };
       }),
-    [tracks, trackRadii, watchedIds]
+    [tracks, trackRadii, trackTags, profiles, watchedIds]
   );
 
   // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR)
@@ -1080,6 +1102,9 @@ export default function App() {
             magneticVarDeg={theater.magneticVarDeg}
             settings={settings}
             watchZones={watchZones}
+            trackTags={trackTags}
+            profiles={profiles}
+            onProfilesChange={setProfiles}
             onSelectTrack={(id) => {
               setSelectedTrackId(id);
               const t = tracksWithRadii.find((tr) => tr.id === id);
@@ -1175,6 +1200,10 @@ export default function App() {
             onClearEvents={() => setEvents([])}
             onSelectTrack={setSelectedTrackId}
             onUpdateTrackRadii={handleUpdateTrackRadii}
+            selectedTrackTags={selectedTrack ? trackTags[selectedTrack.id] ?? [] : []}
+            profiles={profiles}
+            manualRadii={selectedTrack ? trackRadii[selectedTrack.id] : undefined}
+            onSetTrackTags={handleSetTrackTags}
           />
           </div>
         </main>
