@@ -357,6 +357,11 @@ export class AcmiSnapshot {
     return this.entities.size;
   }
 
+  /** Approximate merged-state size in characters (keys + values + ids). */
+  get approxSnapshotBytes(): number {
+    return this.approxBytes;
+  }
+
   /** Feed raw upstream text. Throws on oversized lines / snapshot overflow. */
   feed(text: string): void {
     this.lineBuffer += text.replace(/\0/g, '');

@@ -317,6 +317,9 @@ async function startServer(): Promise<void> {
     connectTimer: ReturnType<typeof setTimeout> | null;
     handshakeTimer: ReturnType<typeof setTimeout> | null;
     idleTimer: ReturnType<typeof setTimeout> | null;
+    startedAt: number;
+    peakSubscribers: number;
+    upstreamBytes: number;
   }
 
   const upstreamHubs = new Map<string, UpstreamHub>();
@@ -331,6 +334,14 @@ async function startServer(): Promise<void> {
     if (hub.handshakeTimer) clearTimeout(hub.handshakeTimer);
     if (hub.idleTimer) clearTimeout(hub.idleTimer);
     if (upstreamHubs.get(hub.serverId) === hub) upstreamHubs.delete(hub.serverId);
+    // Operational telemetry so snapshot/buffer limits can be checked
+    // against real feeds rather than guessed.
+    console.log(
+      `Tacview relay: upstream "${hub.name}" closed after ${Math.round((Date.now() - hub.startedAt) / 1000)}s, ` +
+        `peak viewers ${hub.peakSubscribers}, entities ${hub.snapshot.entityCount}, ` +
+        `snapshot ~${Math.round(hub.snapshot.approxSnapshotBytes / 1024)} KiB, ` +
+        `upstream ${Math.round(hub.upstreamBytes / 1024)} KiB total.`
+    );
     hub.socket?.destroy();
     hub.socket = null;
     if (failure?.logDetail) console.warn(`Tacview relay: ${failure.logDetail}`);
@@ -394,6 +405,7 @@ async function startServer(): Promise<void> {
 
     socket.on('data', (chunk: Buffer) => {
       if (hub.closed) return;
+      hub.upstreamBytes += chunk.length;
       // StringDecoder holds partial multi-byte sequences across TCP chunks.
       const text = hub.decoder.write(chunk);
       if (!hub.verified) {
@@ -651,6 +663,9 @@ async function startServer(): Promise<void> {
         connectTimer: null,
         handshakeTimer: null,
         idleTimer: null,
+        startedAt: Date.now(),
+        peakSubscribers: 0,
+        upstreamBytes: 0,
       };
       upstreamHubs.set(serverId, hub);
     } else if (hub.host !== host || hub.port !== port) {
@@ -747,6 +762,7 @@ async function startServer(): Promise<void> {
     };
 
     hub.subscribers.add(subscriber);
+    hub.peakSubscribers = Math.max(hub.peakSubscribers, hub.subscribers.size);
     activeStreamEntries.add(subscriber.entry);
     if (clientKey) activeStreamByClientId.set(clientKey, subscriber.entry);
     res.on('close', subscriber.cleanup);
