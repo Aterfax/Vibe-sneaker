@@ -61,9 +61,11 @@ export interface TrackFeatureOptions {
 }
 
 /**
- * Track points draped at ground position. Altitude is drawn by the
- * custom stalk layer; labels are limited to air tracks plus
- * selected/watched so a 1,100-entity picture stays readable.
+ * Track points at ground position: ground/sea icons, air-track labels
+ * anchored at the ground dot, and hit targets. Air symbols themselves
+ * are drawn at altitude by the custom WebGL layer. Labels are limited
+ * to air tracks plus selected/watched so a 1,100-entity picture stays
+ * readable.
  */
 export function buildTrackFeatures(
   tracks: RadarTrack[],
@@ -75,14 +77,15 @@ export function buildTrackFeatures(
     const primary = t.id === opts.primaryId;
     const labelWanted =
       opts.showLabels && (t.domain === 'AIR' || selected || !!t.watched);
+    // Only properties a layer expression or the click handler reads:
+    // every extra field is structured-cloned to the worker at 10 Hz
+    // for every track (~4 ms/update at GAW's 1,107-entity peak).
     features.push(
       point(t.lon, t.lat, {
         id: t.id,
-        callsign: t.callsign,
         coalition: coalitionColorKey(t.coalition),
         domain: t.domain,
         heading: t.headingDeg,
-        altitudeFt: Math.round(t.altitudeFt),
         label: labelWanted
           ? `${t.callsign}\n${t.domain === 'AIR' ? `FL${String(Math.round(t.altitudeFt / 100)).padStart(3, '0')}` : t.type}`
           : '',
@@ -194,6 +197,129 @@ export function buildWatchZoneFeatures(zones: WatchZone[]): GeoJsonCollection {
     });
   }
   return fc(features);
+}
+
+/**
+ * Change key for the static sources (airbases, range rings, watch
+ * zones). They only change on theatre/selection/toggle/zone edits,
+ * so re-sending them on every 10 Hz track tick wastes main-thread
+ * cloning and worker re-indexing; the component compares this key
+ * and only calls setData for them when it changes. Keyed on values,
+ * not object identity, because some props are rebuilt per render.
+ */
+export function staticSourceKey(args: {
+  airbases: Airbase[];
+  selectedAirbaseId: string | null;
+  showAirbases: boolean;
+  bullseye: { name: string; lat: number; lon: number };
+  ringStepNm: number;
+  showRings: boolean;
+  watchZones: WatchZone[];
+}): string {
+  const abs = args.showAirbases
+    ? args.airbases.map((ab) => `${ab.id}:${ab.coalition}:${ab.runwayHdg}`).join(',')
+    : '';
+  const zones = args.watchZones
+    .map(
+      (z) =>
+        `${z.id}:${z.enabled ? 1 : 0}:${z.shape}:${z.lat},${z.lon},${z.radiusNm},` +
+        `${z.widthNm},${z.heightNm},${z.angleDeg}:${z.breachedIds.length > 0 ? 1 : 0}`
+    )
+    .join(',');
+  return [
+    abs,
+    args.selectedAirbaseId ?? '',
+    args.showRings ? `${args.bullseye.name}:${args.bullseye.lat},${args.bullseye.lon}:${args.ringStepNm}` : '',
+    zones,
+  ].join('|');
+}
+
+/**
+ * Altitude symbology helpers for the custom WebGL layer.
+ *
+ * The 3D view is true-scale (terrain exaggeration 1.0): an aircraft's
+ * symbol sits at its real MSL altitude and a stalk drops to a dot on
+ * the terrain beneath it, so nap-of-the-earth flying reads directly
+ * as a short stalk and canyon occlusion works via the depth buffer.
+ */
+
+export const FT_TO_M = 0.3048;
+/** Stalk only drawn when the aircraft is at least this far above terrain. */
+export const STALK_MIN_AGL_M = 30;
+/**
+ * DEM-vs-DCS terrain error band. Real-world DEM and DCS terrain differ
+ * by tens of metres in mountains; an aircraft reported slightly below
+ * DEM elevation is almost certainly on/near the DCS surface, so clamp
+ * it to the terrain instead of burying the symbol. Further below than
+ * this is treated as true altitude (genuine canyon/NOE geometry, or
+ * bad data) and depth testing will hide it behind terrain, correctly.
+ */
+export const DEM_ERROR_BAND_M = 60;
+/** Ground dot raised this far above terrain to avoid z-fighting. */
+export const GROUND_DOT_EPSILON_M = 5;
+
+/** Display altitude (m MSL) for an air track, with the DEM-error clamp. */
+export function displayAltitudeM(altitudeFt: number, terrainM: number | null): number {
+  const altM = altitudeFt * FT_TO_M;
+  if (terrainM !== null && altM < terrainM && terrainM - altM <= DEM_ERROR_BAND_M) {
+    return terrainM;
+  }
+  return altM;
+}
+
+/** Whether the altitude stalk is worth drawing (aircraft well above terrain). */
+export function stalkVisible(displayAltM: number, terrainM: number | null): boolean {
+  return displayAltM - (terrainM ?? 0) > STALK_MIN_AGL_M;
+}
+
+/**
+ * Chevron outline in local screen coordinates: x right, y forward,
+ * unit size (scaled by a pixel size in the shader). Nose, right wing,
+ * tail notch, left wing.
+ */
+export const CHEVRON_OUTLINE: ReadonlyArray<readonly [number, number]> = [
+  [0, 1],
+  [0.65, -0.75],
+  [0, -0.3],
+  [-0.65, -0.75],
+];
+
+/** Chevron triangulated as a fan: nose/right/notch + nose/notch/left. */
+export function chevronTriangles(scale = 1): Array<[number, number]> {
+  const [nose, right, notch, left] = CHEVRON_OUTLINE;
+  return [nose, right, notch, nose, notch, left].map(
+    ([x, y]) => [x * scale, y * scale] as [number, number]
+  );
+}
+
+/** Ring outline (line segments) in local screen coordinates. */
+export function ringSegments(radius: number, segments = 28): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2;
+    const a1 = ((i + 1) / segments) * Math.PI * 2;
+    pts.push([Math.cos(a0) * radius, Math.sin(a0) * radius]);
+    pts.push([Math.cos(a1) * radius, Math.sin(a1) * radius]);
+  }
+  return pts;
+}
+
+/** Nearest projected point within radiusPx of a click, or null. */
+export function nearestPick<T extends { x: number; y: number }>(
+  points: readonly T[],
+  click: { x: number; y: number },
+  radiusPx: number
+): T | null {
+  let best: T | null = null;
+  let bestDist = radiusPx;
+  for (const p of points) {
+    const d = Math.hypot(p.x - click.x, p.y - click.y);
+    if (d <= bestDist) {
+      best = p;
+      bestDist = d;
+    }
+  }
+  return best;
 }
 
 /** Hostile threat rings, capped for performance (nearest the centre first). */
