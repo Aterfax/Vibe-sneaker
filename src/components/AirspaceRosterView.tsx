@@ -244,7 +244,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-auto p-6 bg-slate-50 dark:bg-[#070B11]">
+    <div data-tour="roster" className="flex-1 overflow-auto p-6 bg-slate-50 dark:bg-[#070B11]">
       <div className="max-w-6xl mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>

@@ -1745,6 +1745,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      data-tour="scope"
       className={`relative flex-1 h-full overflow-hidden select-none ${
         isLightHud ? 'bg-slate-100' : 'bg-[#070B11]'
       }`}
@@ -1771,7 +1772,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       />
 
       {/* Top-Left Scope Tool Overlay */}
-      <div className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
+      <div data-tour="scope-tools" className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
         <div
           className={`flex items-center p-1 rounded-md border shadow-sm ${
             isLightHud
