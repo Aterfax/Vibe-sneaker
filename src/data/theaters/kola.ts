@@ -1,0 +1,32 @@
+import { TheaterData } from '../../types/gci';
+
+export const KolaTheater: TheaterData = {
+  id: 'kola',
+  name: 'Kola',
+  regionLabel: 'Kola Peninsula & Barents Sea',
+  centerLat: 67.0,
+  centerLon: 26.0,
+  defaultScaleNmPerScreen: 300,
+  magneticVarDeg: 14,
+  bullseye: { name: 'BULLSEYE', lat: 67.0, lon: 26.0 },
+  coastlines: [],
+  ridges: [],
+  airways: [],
+  airbases: [
+    { id: 'ab-lakselv', name: "Lakselv", icao: '', coalition: 'NEUTRAL', lat: 70.0578, lon: 24.9753, elevationFt: 17, runwayHdg: 0 },
+    { id: 'ab-rovaniemi', name: "Rovaniemi", icao: '', coalition: 'NEUTRAL', lat: 66.5746, lon: 25.85, elevationFt: 612, runwayHdg: 3 },
+    { id: 'ab-kemi-tornio', name: "Kemi Tornio", icao: '', coalition: 'NEUTRAL', lat: 65.7921, lon: 24.5863, elevationFt: 47, runwayHdg: 3 },
+    { id: 'ab-bas-100', name: "Bas 100", icao: '', coalition: 'NEUTRAL', lat: 67.0759, lon: 26.5605, elevationFt: 736, runwayHdg: 2 },
+    { id: 'ab-kiruna', name: "Kiruna", icao: '', coalition: 'NEUTRAL', lat: 67.8303, lon: 20.3523, elevationFt: 1435, runwayHdg: 3 },
+    { id: 'ab-severomorsk3', name: "Severomorsk3", icao: '', coalition: 'NEUTRAL', lat: 68.8568, lon: 33.7159, elevationFt: 567, runwayHdg: 0 },
+    { id: 'ab-bodo', name: "Bodo", icao: '', coalition: 'NEUTRAL', lat: 67.267, lon: 14.3355, elevationFt: 26, runwayHdg: 359 },
+    { id: 'ab-severomorsk1', name: "Severomorsk1", icao: '', coalition: 'NEUTRAL', lat: 69.041, lon: 33.4048, elevationFt: 262, runwayHdg: 358 },
+    { id: 'ab-olenegorsk', name: "Olenegorsk", icao: '', coalition: 'NEUTRAL', lat: 68.1656, lon: 33.4782, elevationFt: 722, runwayHdg: 3 },
+    { id: 'ab-monchegorsk', name: "Monchegorsk", icao: '', coalition: 'NEUTRAL', lat: 67.9801, lon: 33.0055, elevationFt: 548, runwayHdg: 0 },
+    { id: 'ab-jokkmokk', name: "Jokkmokk", icao: '', coalition: 'NEUTRAL', lat: 66.5035, lon: 20.135, elevationFt: 892, runwayHdg: 357 },
+    { id: 'ab-murmansk-international', name: "Murmansk International", icao: '', coalition: 'NEUTRAL', lat: 68.7908, lon: 32.7354, elevationFt: 249, runwayHdg: 358 },
+    { id: 'ab-kalixfors', name: "Kalixfors", icao: '', coalition: 'NEUTRAL', lat: 67.7699, lon: 20.2496, elevationFt: 1552, runwayHdg: 357 },
+  ],
+  initialWatchZones: [],
+  initialTracks: [],
+};

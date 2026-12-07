@@ -123,6 +123,11 @@ endpoint from operator configuration (`config/servers.json`, or
   buffering without bound or stalling the shared feed, and the upstream
   closes shortly after the last viewer leaves.
 
+Each roster entry's `theaterId` selects the scope's theatre data
+(centre, bullseye, magnetic variation, airbases). Valid ids: `caucasus`,
+`persian-gulf`, `syria`, `afghanistan`, `falklands`, `kola`, `marianas`,
+`nevada`, `normandy`, `sinai`, `the-channel`.
+
 Endpoint addresses, whitelist patterns and passwords are **not** sent to
 browsers. If a roster entry needs a password, put it in a git-ignored
 `config/*.local.json` file and set `TACVIEW_CONFIG_PATH` accordingly — never

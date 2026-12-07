@@ -124,6 +124,22 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByLabel('Trail Length')).toHaveValue('40');
   });
 
+  test('server on a non-Hoggit theatre resolves its theatre data', async ({ page }) => {
+    await page.route('**/api/tacview/servers', async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as { servers: Array<Record<string, unknown>> };
+      body.servers[0].theaterId = 'kola';
+      await route.fulfill({ json: body });
+    });
+    await page.route('**/api/tacview/stream', (route) =>
+      route.fulfill({ status: 403, json: { error: 'stubbed' } })
+    );
+    await page.goto('/');
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Servers', exact: true }).click();
+    await expect(page.getByText(/Kola/)).toBeVisible();
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();
