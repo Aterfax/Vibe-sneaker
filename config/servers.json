@@ -27,24 +27,6 @@
       "notes": "Tacview ACMI endpoint · Caucasus PvE"
     },
     {
-      "id": "srv-hoggit-pgaw",
-      "name": "Hoggit · Persian Gulf At War (PGAW)",
-      "kind": "TACVIEW_ACMI",
-      "host": "pgaw.hoggitworld.com",
-      "port": 42674,
-      "theaterId": "persian-gulf",
-      "notes": "Tacview ACMI endpoint · Persian Gulf PvE"
-    },
-    {
-      "id": "srv-hoggit-saw",
-      "name": "Hoggit · Syria At War (SAW)",
-      "kind": "TACVIEW_ACMI",
-      "host": "saw.hoggitworld.com",
-      "port": 42674,
-      "theaterId": "syria",
-      "notes": "Tacview ACMI endpoint · Eastern Levant PvE"
-    },
-    {
       "id": "srv-hoggit-tnn",
       "name": "Hoggit · Training Server (TNN)",
       "kind": "TACVIEW_ACMI",
