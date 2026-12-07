@@ -12,6 +12,23 @@ threat/warning rings, watch zones and a threat matrix, fed by:
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
   up to 256 MB — parsed locally in a background worker with progress.
 
+## Screenshots
+
+Radar scope with BRAA vectoring, watch bubbles and the contact inspector
+(built-in Local Simulation, Caucasus):
+
+![Linesman GCI radar scope showing friendly and hostile tracks, watch bubbles, a BRAA vector and the contact inspector](docs/screenshots/scope.jpg)
+
+Threat Matrix: nearest-friendly BRAA, aspect and closure for every hostile,
+plus watch-bubble status:
+
+![Threat Matrix listing hostile units with nearest friendly unit, BRAA bearing and range, aspect and closure](docs/screenshots/threat-matrix.jpg)
+
+Picture Call: grouped hostile picture and flight-specific bogey-dope BRAA
+calls, ready to read out or copy:
+
+![Linesman Tactical Picture Call dialog with grouped hostile picture and per-flight BRAA calls](docs/screenshots/picture-call.jpg)
+
 ## Requirements
 
 - Node.js **22.18+** (the production server runs TypeScript directly via
