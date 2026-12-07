@@ -32,6 +32,13 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 // Only honour X-Forwarded-For when the operator runs a trusted reverse proxy
 // in front of this process; otherwise it is client-spoofable.
 const TRUST_PROXY = parseBooleanEnv(process.env.TRUST_PROXY, false);
+// Optional single-value client-IP header the trusted proxy overwrites (e.g.
+// cf-connecting-ip behind Cloudflare, which appends to X-Forwarded-For
+// instead of replacing it, leaving the first XFF entry spoofable).
+const CLIENT_IP_HEADER = (() => {
+  const raw = process.env.CLIENT_IP_HEADER?.trim().toLowerCase();
+  return raw && /^[a-z0-9-]+$/.test(raw) ? raw : undefined;
+})();
 const MAX_STREAMS_PER_IP = parseBoundedInt(process.env.MAX_STREAMS_PER_IP, 10, 1, 1000);
 const MAX_STREAMS_TOTAL = parseBoundedInt(process.env.MAX_STREAMS_TOTAL, 50, 1, 10000);
 const STREAM_ATTEMPTS_PER_MINUTE = parseBoundedInt(
@@ -579,7 +586,12 @@ async function startServer(): Promise<void> {
   // ports, or credentials. Viewers of the same server share one upstream
   // Tacview socket via fan-out (see UpstreamHub above).
   app.post('/api/tacview/stream', (req: Request, res: Response) => {
-    const clientIp = getClientIp(req.headers['x-forwarded-for'], req.socket.remoteAddress, TRUST_PROXY);
+    const clientIp = getClientIp(
+      req.headers['x-forwarded-for'],
+      req.socket.remoteAddress,
+      TRUST_PROXY,
+      CLIENT_IP_HEADER ? req.headers[CLIENT_IP_HEADER] : undefined
+    );
     const rawClientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
     const clientKey =
       rawClientId && /^[a-zA-Z0-9_-]{8,80}$/.test(rawClientId) ? `${clientIp}:${rawClientId}` : '';
