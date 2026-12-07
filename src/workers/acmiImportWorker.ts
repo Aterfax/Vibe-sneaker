@@ -1,10 +1,11 @@
-import { parseAcmiText } from '../utils/acmiParser';
-import { decodeAcmiBytes } from '../utils/acmiImport';
+import { parseAcmiFileStreaming } from '../utils/acmiImport';
 
 /**
- * ACMI import worker: decompresses (zip) and parses recordings off the UI
- * thread, reporting parse progress. The parsed mission (including its frame
- * Maps) is structured-cloned back to the main thread.
+ * ACMI import worker: stream-decompresses and parses recordings off the
+ * UI thread, reporting progress. The File is posted from the main thread
+ * (structured clone, no copy) and read in chunks here, so the recording
+ * is never fully materialised in either thread. The parsed mission —
+ * delta frames with shared track metadata — is structured-cloned back.
  */
 interface WorkerScope {
   postMessage(message: unknown): void;
@@ -14,17 +15,12 @@ interface WorkerScope {
 const scope = self as unknown as WorkerScope;
 
 scope.onmessage = (event: MessageEvent) => {
-  const { buffer, fileName } = event.data as { buffer: ArrayBuffer; fileName: string };
+  const { file } = event.data as { file: File; fileName: string };
   void (async () => {
     try {
-      const text = await decodeAcmiBytes(new Uint8Array(buffer));
-      let lastPosted = -1;
-      const mission = parseAcmiText(text, fileName, {
-        onProgress: (fraction) => {
-          if (fraction - lastPosted >= 0.01 || fraction === 1) {
-            lastPosted = fraction;
-            scope.postMessage({ type: 'progress', fraction });
-          }
+      const mission = await parseAcmiFileStreaming(file, {
+        onProgress: (progress) => {
+          scope.postMessage({ type: 'progress', fraction: progress.fraction, phase: progress.phase });
         },
       });
       scope.postMessage({ type: 'done', mission });
