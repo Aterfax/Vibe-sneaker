@@ -190,37 +190,48 @@ describe('shared upstream fan-out', () => {
     });
     assert.equal(slowRes.status, 200);
     const fastViewer = await openViewer('viewer-fast');
-    await waitFor(() => fastViewer.text().includes('Viper'));
-    const connectionsBefore = upstreamConnections;
+    try {
+      await waitFor(() => fastViewer.text().includes('Viper'));
+      const connectionsBefore = upstreamConnections;
 
-    // Flood ~4 MB of deltas. The reading viewer drains between chunks; the
-    // stalled viewer's server-side buffer grows past the cap and it is cut.
-    const filler = `#200\nabc,T=0.2|0.2|3000,CallSign=${'x'.repeat(60000)}\n`;
-    for (let i = 0; i < 64; i++) {
-      for (const socket of upstreamSockets) socket.write(filler);
-      await new Promise((r) => setTimeout(r, 5));
+      // Flood ~15 MB of deltas. The test relay's subscriber cap is
+      // 256 KiB, but loopback kernel buffers can absorb several MB
+      // before Node's writableLength grows, so the flood must be far
+      // larger than the cap plus worst-case socket buffers or the
+      // eviction never triggers on some hosts (observed in CI).
+      const filler = `#200\nabc,T=0.2|0.2|3000,CallSign=${'x'.repeat(60000)}\n`;
+      const floodChunks = 256;
+      for (let i = 0; i < floodChunks; i++) {
+        for (const socket of upstreamSockets) socket.write(filler);
+        await new Promise((r) => setTimeout(r, 2));
+      }
+      for (const socket of upstreamSockets) socket.write('#201\nabc,CallSign=AfterFlood\n');
+      await waitFor(() => fastViewer.text().includes('AfterFlood'), 15000);
+      assert.equal(upstreamConnections, connectionsBefore, 'flood must not churn the upstream');
+      assert.equal(upstreamSockets.size, 1);
+
+      // The slow viewer's stream was ended by the server: reading it now
+      // terminates instead of delivering the full flood indefinitely.
+      assert.ok(slowRes.body);
+      const reader = slowRes.body.getReader();
+      let slowBytes = 0;
+      const slowDeadline = Date.now() + 10000;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        slowBytes += value.byteLength;
+        if (Date.now() > slowDeadline) throw new Error('slow viewer stream was not ended');
+      }
+      assert.ok(
+        slowBytes < floodChunks * filler.length,
+        'slow viewer must be cut before the full flood'
+      );
+    } finally {
+      // Always drain, even on failure, so a failure here cannot cascade
+      // into the next test via a still-open upstream.
+      fastViewer.close();
+      slowController.abort();
     }
-    for (const socket of upstreamSockets) socket.write('#201\nabc,CallSign=AfterFlood\n');
-    await waitFor(() => fastViewer.text().includes('AfterFlood'), 10000);
-    assert.equal(upstreamConnections, connectionsBefore, 'flood must not churn the upstream');
-    assert.equal(upstreamSockets.size, 1);
-
-    // The slow viewer's stream was ended by the server: reading it now
-    // terminates instead of delivering the full flood indefinitely.
-    assert.ok(slowRes.body);
-    const reader = slowRes.body.getReader();
-    let slowBytes = 0;
-    const slowDeadline = Date.now() + 10000;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      slowBytes += value.byteLength;
-      if (Date.now() > slowDeadline) throw new Error('slow viewer stream was not ended');
-    }
-    assert.ok(slowBytes < 4 * 1024 * 1024, 'slow viewer must be cut before the full flood');
-
-    fastViewer.close();
-    slowController.abort();
     await waitFor(() => upstreamSockets.size === 0);
   });
 
