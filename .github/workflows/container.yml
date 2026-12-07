@@ -55,7 +55,7 @@ jobs:
       # Multi-arch so the same image runs on x86 hosts and ARM hosts such
       # as Oracle Cloud Ampere instances.
       - name: Build image (publish except on pull requests)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
