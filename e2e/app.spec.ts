@@ -110,6 +110,20 @@ test.describe('Linesman GCI end to end', () => {
     );
   });
 
+  test('track label toggle and trail length persist', async ({ page }) => {
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    const labels = page.getByLabel('Track Labels');
+    await expect(labels).toBeChecked();
+    await labels.uncheck();
+    await page.getByLabel('Trail Length').fill('40');
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(page.getByLabel('Track Labels')).not.toBeChecked();
+    await expect(page.getByLabel('Trail Length')).toHaveValue('40');
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();

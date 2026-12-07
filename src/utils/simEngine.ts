@@ -114,7 +114,7 @@ export function stepSimulationTracks(
     const lastHist = trk.history[trk.history.length - 1];
     let history = trk.history;
     if (!lastHist || simTimeSec - lastHist.t >= 3) {
-      history = [...trk.history.slice(-28), { lat: trk.lat, lon: trk.lon, altFt: alt, t: simTimeSec }];
+      history = [...trk.history.slice(-59), { lat: trk.lat, lon: trk.lon, altFt: alt, t: simTimeSec }];
     }
 
     // Subtle fuel consumption

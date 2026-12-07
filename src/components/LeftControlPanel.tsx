@@ -376,6 +376,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                   ['showAirbases', 'Airbases & Runway Headings'],
                   ['showTerrain', 'Coastlines, Ridges & Airways'],
                   ['showTrails', 'Track Breadcrumb Trails'],
+                  ['showTrackIcons', 'Track Icons'],
+                  ['showTrackLabels', 'Track Labels'],
                 ] as const
               ).map(([key, label]) => (
                 <label
@@ -392,6 +394,23 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 </label>
               ))}
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400 mb-1">
+              <span>Trail Length (points)</span>
+              <span className="font-mono tabular-nums">{settings.trailLength}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={60}
+              step={5}
+              value={settings.trailLength}
+              onChange={(e) => onUpdateSettings({ trailLength: Number(e.target.value) })}
+              className="w-full accent-cyan-500 cursor-pointer"
+              aria-label="Trail Length"
+            />
           </div>
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800">

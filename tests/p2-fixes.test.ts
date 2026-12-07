@@ -30,6 +30,7 @@ import {
   formatDMS,
   formatMGRS,
 } from '../src/utils/coords.ts';
+import { sanitizeSettings } from '../src/utils/operatorState.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
 function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
@@ -303,5 +304,38 @@ describe('coordinate formats (DDM/DMS/MGRS)', () => {
     assert.equal(formatMGRS(89, 0), 'MGRS n/a (polar)');
     assert.equal(formatCoordinates(42.24, 42.05, 'MGRS'), formatMGRS(42.24, 42.05));
     assert.equal(formatCoordinates(42.24, 42.05, 'DDM'), formatDDM(42.24, 42.05));
+  });
+});
+
+describe('display toggle settings sanitisation', () => {
+  test('icon/label toggles and trail length are bounded', () => {
+    const defaults = {
+      theme: 'dark-radar',
+      mapLayer: 'esri-dark-gray',
+      mapOpacity: 0.88,
+      units: 'IMPERIAL',
+      showBullseyeGrid: true,
+      showRangeRings: true,
+      showTerrain: true,
+      showAirbases: true,
+      showThreatRings: true,
+      showTrails: true,
+      showTrackIcons: true,
+      showTrackLabels: true,
+      trailLength: 25,
+      dataBlockDensity: 'FULL',
+      coordinateFormat: 'DDM',
+      audioAlerts: false,
+      useMagnetic: true,
+    } as const;
+    const cleaned = sanitizeSettings(
+      { showTrackIcons: false, showTrackLabels: 'yes', trailLength: 999 },
+      { ...defaults }
+    );
+    assert.equal(cleaned.showTrackIcons, false);
+    assert.equal(cleaned.showTrackLabels, true);
+    assert.equal(cleaned.trailLength, 60);
+    assert.equal(sanitizeSettings({ trailLength: -5 }, { ...defaults }).trailLength, 0);
+    assert.equal(sanitizeSettings({ trailLength: 12.6 }, { ...defaults }).trailLength, 13);
   });
 });

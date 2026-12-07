@@ -167,6 +167,9 @@ export interface ScopeSettings {
   showAirbases: boolean;
   showThreatRings: boolean;
   showTrails: boolean;
+  showTrackIcons: boolean;
+  showTrackLabels: boolean;
+  trailLength: number;
   dataBlockDensity: DataBlockDensity;
   coordinateFormat: CoordinateFormat;
   audioAlerts: boolean;

@@ -75,6 +75,9 @@ export function sanitizeSettings(raw: unknown, defaults: ScopeSettings): ScopeSe
     showAirbases: bool('showAirbases'),
     showThreatRings: bool('showThreatRings'),
     showTrails: bool('showTrails'),
+    showTrackIcons: bool('showTrackIcons'),
+    showTrackLabels: bool('showTrackLabels'),
+    trailLength: Math.round(finiteNumber(raw.trailLength, defaults.trailLength, 0, 60)),
     dataBlockDensity: oneOf(
       raw.dataBlockDensity,
       ['FULL', 'COMPACT', 'MINIMAL'] as const,
