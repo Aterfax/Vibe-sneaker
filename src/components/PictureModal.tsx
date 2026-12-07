@@ -10,6 +10,7 @@ import {
   formatBrevityCall,
 } from '../utils/geo';
 import { clusterPictureGroups } from '../utils/picture';
+import { useModalA11y } from './useModalA11y';
 
 interface PictureModalProps {
   open: boolean;
@@ -29,6 +30,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
   useMagnetic,
 }) => {
   const [copied, setCopied] = useState(false);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   const pictureReport = useMemo(() => {
     const redAir = tracks.filter((t) => t.coalition === 'RED' && t.domain === 'AIR');
@@ -115,7 +117,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-      <div className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Tactical picture call" tabIndex={-1} className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden outline-none">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Radio className="w-4 h-4 text-cyan-500" />

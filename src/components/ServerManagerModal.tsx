@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Lock, RadioTower, Server, ShieldCheck, X } from 'lucide-react';
 import { RelayPolicy, TargetServerProfile, TheaterData } from '../types/gci';
+import { useModalA11y } from './useModalA11y';
 
 interface ServerManagerModalProps {
   open: boolean;
@@ -22,12 +23,13 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
   onSelectServer,
 }) => {
   const [modalTab, setModalTab] = useState<'SERVERS' | 'WHITELIST'>('SERVERS');
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-      <div className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Operator server roster and whitelist policy" tabIndex={-1} className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden outline-none">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-cyan-500" />

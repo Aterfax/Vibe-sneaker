@@ -35,7 +35,7 @@ import {
   serializeOperatorState,
 } from './utils/operatorState';
 import { playGciChime } from './utils/audioAlerts';
-import { bearingDeg, distanceNm } from './utils/geo';
+import { computeTrackAlerts, elapsedStepSec } from './utils/scopePerf';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
 
 const ACTIVE_SERVER_STORAGE_KEY = 'overlord_gci_active_server_v4';
@@ -95,7 +95,11 @@ function seededWatchedIds(): Set<string> {
 function loadInitialServerId(servers: TargetServerProfile[]): string {
   try {
     const saved = localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY);
-    if (saved && servers.some((s) => s.id === saved)) return saved;
+    // Honour the saved selection synchronously even if it is not in the
+    // placeholder list; the authoritative roster validates it on load and
+    // no connection is attempted until then. Previously a saved non-GAW
+    // server briefly connected to GAW first.
+    if (saved && /^[a-zA-Z0-9._-]{1,64}$/.test(saved)) return saved;
   } catch {
     // ignore storage errors
   }
@@ -131,6 +135,9 @@ export default function App() {
     loadInitialServerId(INITIAL_OPERATOR_SERVERS)
   );
   const [relayPolicy, setRelayPolicy] = useState<RelayPolicy | null>(null);
+  const [rosterLoaded, setRosterLoaded] = useState<boolean>(false);
+  const activeServerIdRef = useRef(activeServerId);
+  activeServerIdRef.current = activeServerId;
   const [connectionState, setConnectionState] = useState<ServerConnectionState>('LOCAL');
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState<number>(0);
@@ -145,29 +152,41 @@ export default function App() {
     [activeServer.theaterId]
   );
 
-  // Load authoritative preselected servers & filesystem whitelist policy from backend
+  // Load authoritative preselected servers & filesystem whitelist policy from backend.
+  // The live connection effect waits for rosterLoaded, so the placeholder
+  // roster can never trigger a connection to the wrong server.
   useEffect(() => {
     let cancelled = false;
     fetch('/api/tacview/servers')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (cancelled || !data) return;
-        if (Array.isArray(data.servers) && data.servers.length > 0) {
+        if (cancelled) return;
+        if (data && Array.isArray(data.servers) && data.servers.length > 0) {
           const loadedServers = data.servers as TargetServerProfile[];
           setServers(loadedServers);
-          setActiveServerId((prevId) => {
-            if (loadedServers.some((s) => s.id === prevId)) return prevId;
-            try {
-              const saved = localStorage.getItem(ACTIVE_SERVER_STORAGE_KEY);
-              if (saved && loadedServers.some((s) => s.id === saved)) return saved;
-            } catch {
-              // ignore
-            }
-            return loadedServers[0].id;
-          });
+          const resolved =
+            loadedServers.find((srv) => srv.id === activeServerIdRef.current) ??
+            loadedServers[0];
+          if (resolved.id !== activeServerIdRef.current) {
+            // Saved selection is not in the roster: fall back and reset the
+            // viewport/tracks to the resolved server's theatre.
+            const resolvedTheater =
+              THEATERS.find((t) => t.id === resolved.theaterId) ?? THEATERS[0];
+            setActiveServerId(resolved.id);
+            setCenterLat(resolvedTheater.centerLat);
+            setCenterLon(resolvedTheater.centerLon);
+            setScaleNm(resolvedTheater.defaultScaleNmPerScreen);
+            setTracks(resolved.kind === 'LOCAL_SIM' ? resolvedTheater.initialTracks : []);
+            setSelectedTrackId(
+              resolved.kind === 'LOCAL_SIM'
+                ? resolvedTheater.initialTracks[2]?.id ?? null
+                : null
+            );
+            setConnectionState(resolved.kind === 'LOCAL_SIM' ? 'LOCAL' : 'CONNECTING');
+          }
         }
         if (
-          data.policy &&
+          data?.policy &&
           (data.policy.mode === 'strict' || data.policy.mode === 'open') &&
           typeof data.policy.allowPrivate === 'boolean'
         ) {
@@ -175,7 +194,11 @@ export default function App() {
         }
       })
       .catch(() => {
-        // fallback if server endpoint is temporarily unreachable
+        // Fallback to the placeholder roster if the endpoint is unreachable;
+        // rosterLoaded still flips so local sim / retry remain usable.
+      })
+      .finally(() => {
+        if (!cancelled) setRosterLoaded(true);
       });
     return () => {
       cancelled = true;
@@ -183,12 +206,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!rosterLoaded) return;
     try {
       localStorage.setItem(ACTIVE_SERVER_STORAGE_KEY, activeServerId);
     } catch {
       // ignore
     }
-  }, [activeServerId]);
+  }, [activeServerId, rosterLoaded]);
 
   // Scope viewport state
   const [centerLat, setCenterLat] = useState<number>(theater.centerLat);
@@ -301,6 +325,16 @@ export default function App() {
   const [pictureOpen, setPictureOpen] = useState<boolean>(false);
   const [importOpen, setImportOpen] = useState<boolean>(false);
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
+  const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
+
+  useEffect(() => {
+    if (!mobilePanel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobilePanel(null);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [mobilePanel]);
 
   // Sync Tailwind dark class with ScopeTheme
   useEffect(() => {
@@ -389,6 +423,7 @@ export default function App() {
   // Connect to Preselected Tacview ACMI Server via serverId-only Relay
   useEffect(() => {
     if (acmiMission) return;
+    if (!rosterLoaded) return;
     if (activeServer.kind === 'LOCAL_SIM') {
       setConnectionState('LOCAL');
       setConnectionError(null);
@@ -399,6 +434,13 @@ export default function App() {
     let hasCenteredLiveStream = false;
     const controller = new AbortController();
     const session = new StreamingAcmiSession();
+
+    // Coalesce telemetry bursts: at most ~10 React updates/sec, always
+    // applying the latest track state (trailing flush, never dropped).
+    let pendingTracks: RadarTrack[] | null = null;
+    let lastAppliedMs = 0;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const LIVE_UPDATE_INTERVAL_MS = 100;
 
     const applyLiveSessionUpdate = (updatedTracks: RadarTrack[]) => {
       setTracks(updatedTracks);
@@ -516,7 +558,23 @@ export default function App() {
               // stream rather than being swallowed frame after frame.
               const updatedTracks = session.feedChunk(payload.chunk);
               if (updatedTracks) {
-                applyLiveSessionUpdate(updatedTracks);
+                pendingTracks = updatedTracks;
+                const nowMs = performance.now();
+                const sinceLast = nowMs - lastAppliedMs;
+                if (sinceLast >= LIVE_UPDATE_INTERVAL_MS) {
+                  lastAppliedMs = nowMs;
+                  pendingTracks = null;
+                  applyLiveSessionUpdate(updatedTracks);
+                } else if (!flushTimer) {
+                  flushTimer = setTimeout(() => {
+                    flushTimer = null;
+                    if (cancelled || !pendingTracks) return;
+                    lastAppliedMs = performance.now();
+                    const latest = pendingTracks;
+                    pendingTracks = null;
+                    applyLiveSessionUpdate(latest);
+                  }, LIVE_UPDATE_INTERVAL_MS - sinceLast);
+                }
               }
             }
           }
@@ -539,9 +597,10 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (flushTimer) clearTimeout(flushTimer);
       controller.abort();
     };
-  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones]);
+  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones, rosterLoaded]);
 
   // Load ACMI mission
   const handleLoadAcmi = useCallback((mission: AcmiMission) => {
@@ -604,71 +663,82 @@ export default function App() {
     }
   }, [setWatchZones]);
 
-  // Simulation & Hack Timer Loop
+  // Simulation & Hack Timer Loop. Driven by elapsed wall-clock time
+  // (clamped) rather than assuming the interval period, so load and
+  // background-tab throttling do not make timers/simulation drift. Next
+  // state is computed from refs outside state updaters — updaters must be
+  // pure, as React may double-invoke them in StrictMode.
   const watchZonesRef = useRef(watchZones);
   watchZonesRef.current = watchZones;
   const audioAlertsRef = useRef(settings.audioAlerts);
   audioAlertsRef.current = settings.audioAlerts;
+  const tracksStateRef = useRef(tracks);
+  tracksStateRef.current = tracks;
+  const simTimeRef = useRef(simTimeSec);
+  simTimeRef.current = simTimeSec;
+  const acmiTimeRef = useRef(acmiTimeSec);
+  acmiTimeRef.current = acmiTimeSec;
+  const hackTimersRef = useRef(hackTimers);
+  hackTimersRef.current = hackTimers;
 
   useEffect(() => {
+    let lastTickMs = performance.now();
     const interval = setInterval(() => {
-      setHackTimers((prev) =>
-        prev.map((ht) => {
-          if (!ht.running) return ht;
-          if (ht.mode === 'COUNTDOWN') {
-            const nextVal = Math.max(0, ht.elapsedOrRemainingSec - 0.25);
-            if (nextVal === 0 && ht.elapsedOrRemainingSec > 0 && audioAlertsRef.current) {
-              playGciChime('TIMER');
-            }
-            return {
-              ...ht,
-              elapsedOrRemainingSec: nextVal,
-              running: nextVal > 0,
-            };
-          }
-          return { ...ht, elapsedOrRemainingSec: ht.elapsedOrRemainingSec + 0.25 };
-        })
-      );
+      const nowMs = performance.now();
+      const elapsedSec = elapsedStepSec(lastTickMs, nowMs, 1);
+      lastTickMs = nowMs;
+      if (elapsedSec <= 0) return;
+
+      // Hack timers run in real time regardless of simulation speed.
+      let timerChime = false;
+      const nextHackTimers = hackTimersRef.current.map((ht) => {
+        if (!ht.running) return ht;
+        if (ht.mode === 'COUNTDOWN') {
+          const nextVal = Math.max(0, ht.elapsedOrRemainingSec - elapsedSec);
+          if (nextVal === 0 && ht.elapsedOrRemainingSec > 0) timerChime = true;
+          return { ...ht, elapsedOrRemainingSec: nextVal, running: nextVal > 0 };
+        }
+        return { ...ht, elapsedOrRemainingSec: ht.elapsedOrRemainingSec + elapsedSec };
+      });
+      hackTimersRef.current = nextHackTimers;
+      setHackTimers(nextHackTimers);
+      if (timerChime && audioAlertsRef.current) playGciChime('TIMER');
 
       if (!isPlaying) return;
-
-      const dt = 0.25 * simSpeed;
+      const dt = elapsedSec * simSpeed;
 
       if (acmiMission) {
-        setAcmiTimeSec((prevT) => {
-          const nextT = prevT + dt;
-          const wrapped = nextT > acmiMission.durationSec ? 0 : nextT;
-          applyAcmiFrameAtTime(wrapped, acmiMission);
-          return wrapped;
-        });
+        const nextT = acmiTimeRef.current + dt;
+        const wrapped = nextT > acmiMission.durationSec ? 0 : nextT;
+        acmiTimeRef.current = wrapped;
+        setAcmiTimeSec(wrapped);
+        applyAcmiFrameAtTime(wrapped, acmiMission);
         return;
       }
 
       if (activeServer.kind !== 'LOCAL_SIM') return;
 
-      setSimTimeSec((prevTime) => {
-        const nextTime = prevTime + dt;
-        setTracks((prevTracks) => {
-          const { nextTracks, nextWatchZones, newEvents } = stepSimulationTracks(
-            prevTracks,
-            dt,
-            nextTime,
-            watchZonesRef.current
-          );
-          setWatchZones(nextWatchZones);
-          if (newEvents.length > 0) {
-            setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
-            if (
-              audioAlertsRef.current &&
-              newEvents.some((e) => e.severity === 'CRITICAL' || e.severity === 'WARN')
-            ) {
-              playGciChime('CRITICAL');
-            }
-          }
-          return nextTracks;
-        });
-        return nextTime;
-      });
+      const nextTime = simTimeRef.current + dt;
+      const { nextTracks, nextWatchZones, newEvents } = stepSimulationTracks(
+        tracksStateRef.current,
+        dt,
+        nextTime,
+        watchZonesRef.current
+      );
+      simTimeRef.current = nextTime;
+      tracksStateRef.current = nextTracks;
+      setSimTimeSec(nextTime);
+      setTracks(nextTracks);
+      setWatchZones(nextWatchZones);
+      if (newEvents.length > 0) {
+        setEvents((prevEv) => [...newEvents, ...prevEv].slice(0, 40));
+        if (
+          audioAlertsRef.current &&
+          newEvents.some((e) => e.severity === 'CRITICAL' || e.severity === 'WARN')
+        ) {
+          playGciChime('CRITICAL');
+        }
+      }
     }, 250);
 
     return () => clearInterval(interval);
@@ -690,56 +760,13 @@ export default function App() {
     [tracks, trackRadii, watchedIds]
   );
 
-  // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR) proximity alerts
-  const trackAlerts = useMemo<TrackProximityAlert[]>(() => {
-    const alerts: TrackProximityAlert[] = [];
-    for (const guarded of tracksWithRadii) {
-      const wr = guarded.warningRadiusNm ?? 0;
-      const tr = guarded.threatRadiusNm ?? 0;
-      if (wr <= 0 && tr <= 0) continue;
-
-      for (const other of tracksWithRadii) {
-        if (other.id === guarded.id) continue;
-        if (other.domain !== 'AIR' || other.speedKt < 25) continue;
-        if (other.coalition === 'NEUTRAL' || other.coalition === guarded.coalition) continue;
-
-        const rangeNm = distanceNm(guarded.lat, guarded.lon, other.lat, other.lon);
-        const brgTrue = bearingDeg(guarded.lat, guarded.lon, other.lat, other.lon);
-        const brg = settings.useMagnetic ? (brgTrue - theater.magneticVarDeg + 360) % 360 : brgTrue;
-
-        if (tr > 0 && rangeNm <= tr) {
-          alerts.push({
-            id: `tr:${guarded.id}:${other.id}`,
-            protectedTrackId: guarded.id,
-            protectedCallsign: guarded.callsign,
-            intruderTrackId: other.id,
-            intruderCallsign: other.callsign,
-            intruderType: other.type,
-            severity: 'THREAT',
-            rangeNm,
-            bearingDeg: brg,
-          });
-        } else if (wr > 0 && rangeNm <= wr) {
-          alerts.push({
-            id: `wr:${guarded.id}:${other.id}`,
-            protectedTrackId: guarded.id,
-            protectedCallsign: guarded.callsign,
-            intruderTrackId: other.id,
-            intruderCallsign: other.callsign,
-            intruderType: other.type,
-            severity: 'WARNING',
-            rangeNm,
-            bearingDeg: brg,
-          });
-        }
-      }
-    }
-    alerts.sort((a, b) => {
-      if (a.severity !== b.severity) return a.severity === 'THREAT' ? -1 : 1;
-      return a.rangeNm - b.rangeNm;
-    });
-    return alerts;
-  }, [tracksWithRadii, settings.useMagnetic, theater.magneticVarDeg]);
+  // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR)
+  // proximity alerts (bounding-box pre-filter; exact maths only for
+  // plausible pairs, identical results).
+  const trackAlerts = useMemo<TrackProximityAlert[]>(
+    () => computeTrackAlerts(tracksWithRadii, settings.useMagnetic, theater.magneticVarDeg),
+    [tracksWithRadii, settings.useMagnetic, theater.magneticVarDeg]
+  );
 
   const prevAlertIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
@@ -825,20 +852,19 @@ export default function App() {
 
   const handleUpdateWatchZone = useCallback(
     (id: string, patch: Partial<WatchZone>) => {
-      setWatchZones((prev) =>
-        prev.map((w) => {
-          if (w.id !== id) return w;
-          const updated = { ...w, ...patch };
-          if (!updated.enabled) return { ...updated, breachedIds: [] };
-          const { nextWatchZones } = evaluateWatchZones(
-            tracksRef.current,
-            [updated],
-            currentEventZulu(),
-            `wz-upd-${Date.now()}`
-          );
-          return nextWatchZones[0] ?? updated;
-        })
-      );
+      const next = watchZonesRef.current.map((w) => {
+        if (w.id !== id) return w;
+        const updated = { ...w, ...patch };
+        if (!updated.enabled) return { ...updated, breachedIds: [] };
+        const { nextWatchZones } = evaluateWatchZones(
+          tracksRef.current,
+          [updated],
+          currentEventZulu(),
+          `wz-upd-${Date.now()}`
+        );
+        return nextWatchZones[0] ?? updated;
+      });
+      setWatchZones(next);
     },
     [currentEventZulu, setWatchZones]
   );
@@ -979,7 +1005,47 @@ export default function App() {
 
       {/* Main Workspace */}
       {activeView === 'SCOPE' && (
-        <main className="flex-1 flex min-h-0 overflow-hidden">
+        <div className="flex lg:hidden items-center gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobilePanel(mobilePanel === 'left' ? null : 'left')}
+            className="md:hidden px-2.5 py-1 text-xs font-medium rounded border border-slate-300 dark:border-slate-700"
+            aria-expanded={mobilePanel === 'left'}
+          >
+            Controls
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePanel(mobilePanel === 'right' ? null : 'right')}
+            className="px-2.5 py-1 text-xs font-medium rounded border border-slate-300 dark:border-slate-700"
+            aria-expanded={mobilePanel === 'right'}
+          >
+            Inspector
+          </button>
+          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            Panels open as overlays on small screens
+          </span>
+        </div>
+      )}
+
+      {activeView === 'SCOPE' && mobilePanel && (
+        <button
+          type="button"
+          aria-label="Close panel"
+          onClick={() => setMobilePanel(null)}
+          className="fixed inset-0 z-30 bg-slate-950/50 lg:hidden"
+        />
+      )}
+
+      {activeView === 'SCOPE' && (
+        <main className="relative flex-1 flex min-h-0 overflow-hidden">
+          <div
+            className={
+              mobilePanel === 'left'
+                ? 'fixed inset-y-0 left-0 z-40 flex shadow-xl md:static md:z-auto md:shadow-none'
+                : 'hidden md:flex'
+            }
+          >
           <LeftControlPanel
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
@@ -1021,6 +1087,7 @@ export default function App() {
               setSelectedWatchZoneId((prev) => (prev === id ? null : prev));
             }}
           />
+          </div>
 
           <RadarCanvas
             centerLat={centerLat}
@@ -1059,6 +1126,13 @@ export default function App() {
             }}
           />
 
+          <div
+            className={
+              mobilePanel === 'right'
+                ? 'fixed inset-y-0 right-0 z-40 flex shadow-xl lg:static lg:z-auto lg:shadow-none'
+                : 'hidden lg:flex'
+            }
+          >
           <RightInspectorPanel
             tracks={tracksWithRadii}
             selectedTrack={selectedTrack}
@@ -1077,6 +1151,7 @@ export default function App() {
             onSelectTrack={setSelectedTrackId}
             onUpdateTrackRadii={handleUpdateTrackRadii}
           />
+          </div>
         </main>
       )}
 

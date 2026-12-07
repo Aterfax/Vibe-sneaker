@@ -96,7 +96,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   }, [tracks]);
 
   return (
-    <aside className="hidden md:flex w-64 lg:w-72 h-full flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-hidden">
+    <aside className="flex w-64 lg:w-72 max-w-[85vw] h-full flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-hidden">
       {/* Segmented Panel Tab */}
       <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1">
         <button

@@ -41,6 +41,17 @@ import {
   mercXToLon,
   mercYToLat,
 } from '../utils/mapLayers';
+import {
+  chooseScaleBar,
+  circleIntersectsScreen,
+  declutterLabels,
+  geodesicRingPoints,
+  isPointOnScreen,
+  shouldRetryTile,
+  spokeScreenAngleRad,
+  tileRetryDelayMs,
+  trackLabelPriority,
+} from '../utils/scopePerf';
 
 export type ScopeToolMode = 'PAN' | 'BRAA' | 'WATCH_ZONE';
 
@@ -149,8 +160,34 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   viewportRef.current = { centerLat, centerLon, scaleNmPerScreen };
 
   const tileCacheRef = useRef<
-    Map<string, { img: HTMLImageElement; status: 'loading' | 'loaded' | 'error' }>
+    Map<
+      string,
+      {
+        img: HTMLImageElement;
+        status: 'loading' | 'loaded' | 'error';
+        errorAtMs?: number;
+        retries: number;
+      }
+    >
   >(new Map());
+  // Draw-on-demand: the canvas redraws when props/state change, and tile
+  // load/error events request a coalesced redraw via this nonce instead of
+  // a permanent requestAnimationFrame loop.
+  const [tileRedrawNonce, setTileRedrawNonce] = useState(0);
+  const tileRedrawTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestTileRedraw = useCallback((delayMs = 50) => {
+    if (tileRedrawTimerRef.current) return;
+    tileRedrawTimerRef.current = setTimeout(() => {
+      tileRedrawTimerRef.current = null;
+      setTileRedrawNonce((n) => n + 1);
+    }, delayMs);
+  }, []);
+  useEffect(
+    () => () => {
+      if (tileRedrawTimerRef.current) clearTimeout(tileRedrawTimerRef.current);
+    },
+    []
+  );
   const panStateRef = useRef<{
     active: boolean;
     startX: number;
@@ -165,6 +202,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   const [dragWatchCreate, setDragWatchCreate] = useState<DragWatchCreateState | null>(null);
   const dragWatchCreateRef = useRef<DragWatchCreateState | null>(null);
   const dragWatchEditRef = useRef<DragWatchEditState | null>(null);
+  const activePointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ lastDist: number } | null>(null);
 
   // Resize observer
   useEffect(() => {
@@ -192,8 +231,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     (lat: number, lon: number): { x: number; y: number } => {
       const mx = lonToMercX(lon);
       const my = latToMercY(lat);
+      let dxMerc = mx - centerMercX;
+      if (dxMerc > 0.5) dxMerc -= 1;
+      if (dxMerc < -0.5) dxMerc += 1;
       return {
-        x: size.width / 2 + (mx - centerMercX) * worldPx,
+        x: size.width / 2 + dxMerc * worldPx,
         y: size.height / 2 + (my - centerMercY) * worldPx,
       };
     },
@@ -236,8 +278,6 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let animId = 0;
-
     const drawHaloText = (text: string, x: number, y: number, fillStyle: string, haloStyle: string) => {
       ctx.save();
       ctx.lineWidth = 3;
@@ -249,31 +289,57 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       ctx.restore();
     };
 
+    // True ground-distance ring: sample destination points and project them,
+    // instead of a screen-space circle (wrong under Mercator scale change).
+    const traceGeodesicRing = (lat: number, lon: number, radiusNm: number) => {
+      const points = geodesicRingPoints(lat, lon, radiusNm);
+      ctx.beginPath();
+      points.forEach((pt, idx) => {
+        const sp = latLonToScreen(pt.lat, pt.lon);
+        if (idx === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      });
+      ctx.closePath();
+    };
+
     const getOrLoadTile = (urlTemplate: string, z: number, tx: number, ty: number) => {
       const numTiles = 2 ** z;
       const wrappedX = ((tx % numTiles) + numTiles) % numTiles;
       const key = `${settings.mapLayer}:${z}:${wrappedX}:${ty}`;
       const cache = tileCacheRef.current;
       let entry = cache.get(key);
-      if (!entry) {
-        if (cache.size > 320) {
-          const oldestKey = cache.keys().next().value;
-          if (oldestKey) cache.delete(oldestKey);
-        }
+      const startLoad = (target: NonNullable<typeof entry>) => {
+        target.status = 'loading';
         const img = new Image();
         img.referrerPolicy = 'no-referrer';
-        entry = { img, status: 'loading' };
-        cache.set(key, entry);
+        target.img = img;
         img.onload = () => {
-          if (entry) entry.status = 'loaded';
+          target.status = 'loaded';
+          requestTileRedraw();
         };
         img.onerror = () => {
-          if (entry) entry.status = 'error';
+          target.status = 'error';
+          target.errorAtMs = Date.now();
+          // Schedule a redraw after the backoff so a static scope retries
+          // failed tiles instead of caching the error forever.
+          requestTileRedraw(tileRetryDelayMs(target.retries) + 50);
         };
         img.src = urlTemplate
           .replace('{z}', String(z))
           .replace('{x}', String(wrappedX))
           .replace('{y}', String(ty));
+      };
+      if (!entry) {
+        if (cache.size > 320) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey) cache.delete(oldestKey);
+        }
+        entry = { img: new Image(), status: 'loading', retries: 0 };
+        cache.set(key, entry);
+        startLoad(entry);
+      } else if (shouldRetryTile(entry.status, entry.errorAtMs, entry.retries, Date.now())) {
+        entry.retries += 1;
+        startLoad(entry);
       }
       return entry;
     };
@@ -431,31 +497,49 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           for (let i = 1; i <= maxRings; i++) {
             const rNm = i * ringStepNm;
             const rPx = rNm * pixelsPerNm;
-            ctx.beginPath();
-            ctx.arc(bePos.x, bePos.y, rPx, 0, Math.PI * 2);
+            if (!circleIntersectsScreen(bePos.x, bePos.y, rPx * 1.3, size.width, size.height)) {
+              continue;
+            }
+            traceGeodesicRing(bullseye.lat, bullseye.lon, rNm);
             ctx.strokeStyle = i % 2 === 0 ? pal.gridStrong : pal.grid;
             ctx.lineWidth = 1.1;
             ctx.stroke();
 
-            const label = settings.units === 'METRIC' ? `${Math.round(rNm * 1.852)}km` : `${rNm}NM`;
-            drawHaloText(label, bePos.x + 4, bePos.y - rPx + 12, pal.textMuted, pal.halo);
+            const northGeo = destinationPoint(bullseye.lat, bullseye.lon, 0, rNm);
+            const northPt = latLonToScreen(northGeo.lat, northGeo.lon);
+            if (isPointOnScreen(northPt.x, northPt.y, size.width, size.height, 20)) {
+              const label = settings.units === 'METRIC' ? `${Math.round(rNm * 1.852)}km` : `${rNm}NM`;
+              drawHaloText(label, northPt.x + 4, northPt.y + 12, pal.textMuted, pal.halo);
+            }
           }
         }
 
         if (settings.showBullseyeGrid) {
-          const spokeLen = maxRings * ringStepNm * pixelsPerNm;
+          const spokeLenNm = maxRings * ringStepNm;
           ctx.strokeStyle = pal.grid;
           ctx.lineWidth = 1;
           for (let deg = 0; deg < 360; deg += 30) {
-            const rad = (deg - 90) * DEG_TO_RAD;
+            // Spoke labels are bearings in the selected reference: with MAG
+            // selected the spoke rotates by magnetic variation.
+            const rad = spokeScreenAngleRad(deg, settings.useMagnetic, magneticVarDeg);
+            const trueBearing = deg + (settings.useMagnetic ? magneticVarDeg : 0);
+            const endGeo = destinationPoint(bullseye.lat, bullseye.lon, trueBearing, spokeLenNm);
+            const endPt = latLonToScreen(endGeo.lat, endGeo.lon);
             ctx.beginPath();
             ctx.moveTo(bePos.x + Math.cos(rad) * 14, bePos.y + Math.sin(rad) * 14);
-            ctx.lineTo(bePos.x + Math.cos(rad) * spokeLen, bePos.y + Math.sin(rad) * spokeLen);
+            ctx.lineTo(endPt.x, endPt.y);
             ctx.stroke();
 
-            const tx = bePos.x + Math.cos(rad) * (spokeLen - 16);
-            const ty = bePos.y + Math.sin(rad) * (spokeLen - 16);
-            drawHaloText(formatBearing(deg), tx - 10, ty + 3, pal.textMuted, pal.halo);
+            const labelGeo = destinationPoint(
+              bullseye.lat,
+              bullseye.lon,
+              trueBearing,
+              Math.max(0, spokeLenNm - 16 / Math.max(1, pixelsPerNm))
+            );
+            const labelPt = latLonToScreen(labelGeo.lat, labelGeo.lon);
+            if (isPointOnScreen(labelPt.x, labelPt.y, size.width, size.height, 16)) {
+              drawHaloText(formatBearing(deg), labelPt.x - 10, labelPt.y + 3, pal.textMuted, pal.halo);
+            }
           }
         }
       }
@@ -470,14 +554,23 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
 
           const pos = latLonToScreen(trk.lat, trk.lon);
           const isSelected = trk.id === selectedTrackId || trk.id === hoveredTrackId;
+          if (
+            !circleIntersectsScreen(
+              pos.x,
+              pos.y,
+              Math.max(wr, tr) * pixelsPerNm * 1.3,
+              size.width,
+              size.height
+            )
+          ) {
+            continue;
+          }
 
           if (wr > 0) {
-            const wrPx = wr * pixelsPerNm;
             ctx.save();
             ctx.globalAlpha = isSelected ? 0.9 : 0.55;
             ctx.setLineDash([6, 4]);
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, wrPx, 0, Math.PI * 2);
+            traceGeodesicRing(trk.lat, trk.lon, wr);
             ctx.fillStyle = pal.isLightSurface
               ? 'rgba(180, 83, 9, 0.045)'
               : 'rgba(245, 158, 11, 0.045)';
@@ -487,16 +580,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             ctx.stroke();
             ctx.restore();
             if (isSelected) {
-              drawHaloText(`WR ${wr}NM`, pos.x + 6, pos.y - wrPx - 4, pal.watchOk, pal.halo);
+              const northGeo = destinationPoint(trk.lat, trk.lon, 0, wr);
+              const northPt = latLonToScreen(northGeo.lat, northGeo.lon);
+              drawHaloText(`WR ${wr}NM`, northPt.x + 6, northPt.y - 4, pal.watchOk, pal.halo);
             }
           }
 
           if (tr > 0) {
-            const trPx = tr * pixelsPerNm;
             ctx.save();
             ctx.globalAlpha = isSelected ? 0.95 : 0.6;
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, trPx, 0, Math.PI * 2);
+            traceGeodesicRing(trk.lat, trk.lon, tr);
             ctx.fillStyle = pal.isLightSurface
               ? 'rgba(200, 16, 46, 0.06)'
               : 'rgba(255, 77, 77, 0.06)';
@@ -506,7 +599,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             ctx.stroke();
             ctx.restore();
             if (isSelected) {
-              drawHaloText(`TR ${tr}NM`, pos.x + 6, pos.y - trPx - 4, pal.watchAlert, pal.halo);
+              const northGeo = destinationPoint(trk.lat, trk.lon, 0, tr);
+              const northPt = latLonToScreen(northGeo.lat, northGeo.lon);
+              drawHaloText(`TR ${tr}NM`, northPt.x + 6, northPt.y - 4, pal.watchAlert, pal.halo);
             }
           }
         }
@@ -517,6 +612,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       for (const wz of watchZones) {
         if (!wz.enabled) continue;
         const wp = latLonToScreen(wz.lat, wz.lon);
+        const zoneExtentPx =
+          (wz.shape === 'RECTANGLE'
+            ? Math.hypot(wz.widthNm, wz.heightNm) / 2
+            : wz.radiusNm) *
+          pixelsPerNm *
+          1.3;
+        if (!circleIntersectsScreen(wp.x, wp.y, zoneExtentPx, size.width, size.height)) {
+          continue;
+        }
         const isSelectedZone = wz.id === selectedWatchZoneId;
         const breached = wz.breachedIds.length > 0;
         const strokeColor = breached ? pal.watchAlert : pal.watchOk;
@@ -565,9 +669,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
               )}°)`;
           drawHaloText(lbl, topPt.x - 24, topPt.y - 7, strokeColor, pal.halo);
         } else {
-          const rPx = wz.radiusNm * pixelsPerNm;
-          ctx.beginPath();
-          ctx.arc(wp.x, wp.y, rPx, 0, Math.PI * 2);
+          traceGeodesicRing(wz.lat, wz.lon, wz.radiusNm);
           ctx.fillStyle = fillColor;
           ctx.fill();
           ctx.strokeStyle = strokeColor;
@@ -575,10 +677,12 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           ctx.stroke();
           ctx.restore();
 
+          const labelGeo = destinationPoint(wz.lat, wz.lon, 315, wz.radiusNm);
+          const labelPt = latLonToScreen(labelGeo.lat, labelGeo.lon);
           drawHaloText(
             breached ? `ALERT: ${wz.label}` : wz.label,
-            wp.x - rPx * 0.45,
-            wp.y - rPx - 6,
+            Math.min(Math.max(4, labelPt.x), Math.max(4, size.width - 140)),
+            Math.min(Math.max(12, labelPt.y - 6), Math.max(12, size.height - 6)),
             strokeColor,
             pal.halo
           );
@@ -648,15 +752,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         if (activeWatchDrag.shape === 'CIRCLE') {
           const rNm = activeWatchDrag.moved ? Math.max(3, Math.min(250, dragDistNm)) : 25;
           const cp = latLonToScreen(activeWatchDrag.startLat, activeWatchDrag.startLon);
-          const rPx = rNm * pixelsPerNm;
-          ctx.beginPath();
-          ctx.arc(cp.x, cp.y, rPx, 0, Math.PI * 2);
+          traceGeodesicRing(activeWatchDrag.startLat, activeWatchDrag.startLon, rNm);
           ctx.fill();
           ctx.stroke();
+          const northGeo = destinationPoint(activeWatchDrag.startLat, activeWatchDrag.startLon, 0, rNm);
+          const northPt = latLonToScreen(northGeo.lat, northGeo.lon);
           drawHaloText(
             `CIRCLE R ${Math.round(rNm)} NM`,
             cp.x + 8,
-            cp.y - rPx - 6,
+            northPt.y - 6,
             '#22D3EE',
             pal.halo
           );
@@ -738,6 +842,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         ctx.font = '600 10px "JetBrains Mono", monospace';
         for (const ab of airbases) {
           const ap = latLonToScreen(ab.lat, ab.lon);
+          if (!isPointOnScreen(ap.x, ap.y, size.width, size.height, 90)) continue;
           const color = ab.coalition === 'BLUE' ? pal.blue : ab.coalition === 'RED' ? pal.red : pal.neutral;
           const rwRad = (ab.runwayHdg - 90) * DEG_TO_RAD;
 
@@ -767,8 +872,29 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       }
 
       // 10. Track History Trails & BLUFOR / REDFOR Symbology
+      // Data blocks are collected as label candidates and decluttered after
+      // symbols are drawn, highest priority (selected/watched/hostile) first.
+      interface LabelSpec {
+        id: string;
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+        priority: number;
+        render: (x: number, y: number) => void;
+      }
+      const labelSpecs: LabelSpec[] = [];
+
       for (const trk of tracks) {
         const pos = latLonToScreen(trk.lat, trk.lon);
+        const trackOnScreen = isPointOnScreen(pos.x, pos.y, size.width, size.height, 70);
+        const trailOnScreen =
+          settings.showTrails &&
+          trk.history.some((h) => {
+            const hp = latLonToScreen(h.lat, h.lon);
+            return isPointOnScreen(hp.x, hp.y, size.width, size.height, 20);
+          });
+        if (!trackOnScreen && !trailOnScreen) continue;
         const color =
           trk.coalition === 'BLUE' ? pal.blue : trk.coalition === 'RED' ? pal.red : pal.neutral;
 
@@ -776,6 +902,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         if (settings.showTrails && trk.history.length > 1) {
           for (let i = 0; i < trk.history.length; i++) {
             const hp = latLonToScreen(trk.history[i].lat, trk.history[i].lon);
+            if (!isPointOnScreen(hp.x, hp.y, size.width, size.height, 10)) continue;
             const alpha = ((i + 1) / trk.history.length) * 0.7;
             ctx.fillStyle = pal.halo;
             ctx.globalAlpha = alpha;
@@ -785,6 +912,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           }
           ctx.globalAlpha = 1;
         }
+
+        if (!trackOnScreen) continue;
 
         // Velocity Leader Line with contrast halo
         if (trk.speedKt > 10) {
@@ -935,18 +1064,13 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         }
         ctx.restore();
 
-        // Data Block
-        const dbX = pos.x + 14;
-        const dbY = pos.y - 10;
+        // Data Block (decluttered after the loop)
         const altStr = formatAltitudeShort(trk.altitudeFt, settings.units);
         const spdStr =
           settings.units === 'METRIC'
             ? `${Math.round((trk.speedKt * 1.852) / 10)}`
             : `${Math.round(trk.speedKt / 10)}`;
         const vArrow = trk.verticalFpm > 200 ? '↑' : trk.verticalFpm < -200 ? '↓' : '';
-
-        ctx.save();
-        ctx.font = '700 10.5px "JetBrains Mono", monospace';
         const line1 = `${trk.callsign}${(trk.groupSize ?? 1) > 1 ? ` x${trk.groupSize}` : ''}`;
         const line2 =
           trk.domain === 'GROUND'
@@ -957,44 +1081,90 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
                 settings.useMagnetic ? trk.headingDeg - magneticVarDeg : trk.headingDeg
               )}°`;
         const line3 = trk.type.split(' ')[0];
+        const priority = trackLabelPriority(trk, isSelected, isHovered);
+
+        ctx.save();
+        ctx.font = '700 10.5px "JetBrains Mono", monospace';
+        const measure = (text: string) => ctx.measureText(text).width;
+        ctx.restore();
+
+        const pushLabel = (
+          width: number,
+          height: number,
+          render: (x: number, y: number) => void
+        ) => {
+          // Prefer right of the symbol; flip left near the right edge so the
+          // block stays inside the viewport instead of clipping.
+          let x = pos.x + 10;
+          if (x + width > size.width - 2) x = pos.x - 10 - width;
+          labelSpecs.push({
+            id: trk.id,
+            x,
+            y: pos.y - height / 2,
+            width,
+            height,
+            priority,
+            render,
+          });
+        };
 
         if (trk.domain === 'GROUND' && !isSelected && !isHovered) {
           if (settings.dataBlockDensity !== 'MINIMAL') {
-            drawHaloText(trk.callsign, pos.x + 9, pos.y + 3, color, pal.halo);
+            const w = measure(trk.callsign) + 4;
+            pushLabel(w, 14, (x, y) => {
+              ctx.save();
+              ctx.font = '700 10.5px "JetBrains Mono", monospace';
+              drawHaloText(trk.callsign, x + 2, y + 11, color, pal.halo);
+              ctx.restore();
+            });
           }
         } else if (settings.dataBlockDensity === 'FULL') {
-          const w =
-            Math.max(
-              ctx.measureText(line1).width,
-              ctx.measureText(line2).width,
-              ctx.measureText(line3).width
-            ) + 10;
-          ctx.fillStyle = pal.labelBg;
-          ctx.fillRect(dbX - 4, dbY - 10, w, 36);
-          ctx.strokeStyle = pal.labelBorder;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(dbX - 4, dbY - 10, w, 36);
-          ctx.fillStyle = color;
-          ctx.fillText(line1, dbX, dbY);
-          ctx.fillStyle = pal.text;
-          ctx.font = '500 10px "JetBrains Mono", monospace';
-          ctx.fillText(line2, dbX, dbY + 11);
-          ctx.fillStyle = pal.textMuted;
-          ctx.fillText(line3, dbX, dbY + 21);
+          const w = Math.max(measure(line1), measure(line2), measure(line3)) + 10;
+          pushLabel(w, 36, (x, y) => {
+            ctx.save();
+            ctx.fillStyle = pal.labelBg;
+            ctx.fillRect(x, y, w, 36);
+            ctx.strokeStyle = pal.labelBorder;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x, y, w, 36);
+            ctx.font = '700 10.5px "JetBrains Mono", monospace';
+            ctx.fillStyle = color;
+            ctx.fillText(line1, x + 5, y + 11);
+            ctx.fillStyle = pal.text;
+            ctx.font = '500 10px "JetBrains Mono", monospace';
+            ctx.fillText(line2, x + 5, y + 22);
+            ctx.fillStyle = pal.textMuted;
+            ctx.fillText(line3, x + 5, y + 32);
+            ctx.restore();
+          });
         } else if (settings.dataBlockDensity === 'COMPACT') {
           const line2Compact = `${altStr}${vArrow} ${spdStr}`;
-          const w = Math.max(ctx.measureText(line1).width, ctx.measureText(line2Compact).width) + 8;
-          ctx.fillStyle = pal.labelBg;
-          ctx.fillRect(dbX - 4, dbY - 10, w, 24);
-          ctx.fillStyle = color;
-          ctx.fillText(line1, dbX, dbY);
-          ctx.fillStyle = pal.textMuted;
-          ctx.font = '500 9.5px "JetBrains Mono", monospace';
-          ctx.fillText(line2Compact, dbX, dbY + 10);
+          const w = Math.max(measure(line1), measure(line2Compact)) + 8;
+          pushLabel(w, 24, (x, y) => {
+            ctx.save();
+            ctx.fillStyle = pal.labelBg;
+            ctx.fillRect(x, y, w, 24);
+            ctx.font = '700 10.5px "JetBrains Mono", monospace';
+            ctx.fillStyle = color;
+            ctx.fillText(line1, x + 4, y + 11);
+            ctx.fillStyle = pal.textMuted;
+            ctx.font = '500 9.5px "JetBrains Mono", monospace';
+            ctx.fillText(line2Compact, x + 4, y + 21);
+            ctx.restore();
+          });
         } else {
-          drawHaloText(line1, dbX, dbY + 4, color, pal.halo);
+          const w = measure(line1) + 4;
+          pushLabel(w, 14, (x, y) => {
+            ctx.save();
+            ctx.font = '700 10.5px "JetBrains Mono", monospace';
+            drawHaloText(line1, x + 2, y + 11, color, pal.halo);
+            ctx.restore();
+          });
         }
-        ctx.restore();
+      }
+
+      for (const placed of declutterLabels(labelSpecs, size.width, size.height)) {
+        placed.render(placed.placedX, placed.placedY);
       }
 
       // 11. Pinned BRAA Vectors + Active Drag BRAA
@@ -1059,13 +1229,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         ctx.save();
         ctx.font = '700 10.5px "JetBrains Mono", monospace';
         const tw = ctx.measureText(text).width + 12;
+        const boxX = Math.min(Math.max(2, mx - tw / 2), Math.max(2, size.width - tw - 2));
+        const boxY = Math.min(Math.max(2, my - 11), Math.max(2, size.height - 22));
         ctx.fillStyle = pal.labelBg;
-        ctx.fillRect(mx - tw / 2, my - 11, tw, 20);
+        ctx.fillRect(boxX, boxY, tw, 20);
         ctx.strokeStyle = pal.braa;
         ctx.lineWidth = 1.25;
-        ctx.strokeRect(mx - tw / 2, my - 11, tw, 20);
+        ctx.strokeRect(boxX, boxY, tw, 20);
         ctx.fillStyle = pal.braa;
-        ctx.fillText(text, mx - tw / 2 + 6, my + 2.5);
+        ctx.fillText(text, boxX + 6, boxY + 13.5);
         ctx.restore();
       };
 
@@ -1103,12 +1275,13 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       }
 
       ctx.restore();
-      animId = requestAnimationFrame(draw);
     };
 
-    animId = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(animId);
+    // Draw once per prop/state change; tile events bump tileRedrawNonce.
+    draw();
   }, [
+    tileRedrawNonce,
+    requestTileRedraw,
     size,
     centerLat,
     centerLon,
@@ -1136,17 +1309,10 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     dragWatchCreate,
   ]);
 
-  // Native non-passive wheel listener for smooth mouse-centered zoom
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      const rect = canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-
+  // Zoom keeping the geo point under (sx, sy) fixed on screen. factor < 1
+  // zooms in (smaller scale), > 1 zooms out.
+  const zoomAt = useCallback(
+    (sx: number, sy: number, factor: number) => {
       const cur = viewportRef.current;
       const curCosLat = Math.max(0.2, Math.cos(cur.centerLat * DEG_TO_RAD));
       const curWorldPx = size.width * ((21600 * curCosLat) / Math.max(20, cur.scaleNmPerScreen));
@@ -1156,7 +1322,6 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       const cursorMx = curMercX + (sx - size.width / 2) / curWorldPx;
       const cursorMy = curMercY + (sy - size.height / 2) / curWorldPx;
 
-      const factor = e.deltaY > 0 ? 1.14 : 0.88;
       const nextScale = Math.max(25, Math.min(550, cur.scaleNmPerScreen * factor));
 
       // Fixed-point refinement for exact mouse-anchor Mercator zoom
@@ -1174,11 +1339,22 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       viewportRef.current = { centerLat: nextLat, centerLon: nextLon, scaleNmPerScreen: nextScale };
       setCursorGeo({ lat: mercYToLat(cursorMy), lon: mercXToLon(cursorMx) });
       onViewportChange(nextLat, nextLon, nextScale);
-    };
+    },
+    [size.width, size.height, onViewportChange]
+  );
 
+  // Native non-passive wheel listener for smooth mouse-centered zoom
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      zoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY > 0 ? 1.14 : 0.88);
+    };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [size.width, size.height, onViewportChange]);
+  }, [zoomAt]);
 
   // Pointer handlers
   const findWatchZoneHandle = (
@@ -1233,6 +1409,22 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const geo = screenToLatLon(sx, sy);
+
+    activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
+    if (activePointersRef.current.size === 2) {
+      // Second finger: switch to pinch zoom, cancelling any drag in flight.
+      const [a, b] = [...activePointersRef.current.values()];
+      pinchRef.current = { lastDist: Math.hypot(a.x - b.x, a.y - b.y) };
+      panStateRef.current.active = false;
+      dragBraaRef.current = null;
+      setDragBraa(null);
+      dragWatchCreateRef.current = null;
+      setDragWatchCreate(null);
+      dragWatchEditRef.current = null;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (activePointersRef.current.size > 2) return;
 
     // Right-click OR BRAA tool mode starts a BRAA line
     if (e.button === 2 || (e.button === 0 && toolMode === 'BRAA')) {
@@ -1295,6 +1487,19 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     const sy = e.clientY - rect.top;
     const geo = screenToLatLon(sx, sy);
     setCursorGeo(geo);
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: sx, y: sy });
+    }
+    if (pinchRef.current && activePointersRef.current.size >= 2) {
+      const [a, b] = [...activePointersRef.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      if (dist > 0 && pinchRef.current.lastDist > 0) {
+        zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, pinchRef.current.lastDist / dist);
+      }
+      pinchRef.current.lastDist = dist;
+      return;
+    }
 
     const nearest = findNearestTrack(sx, sy, 20);
     setHoveredTrackId(nearest ? nearest.id : null);
@@ -1375,6 +1580,13 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
+
+    const wasPinching = pinchRef.current !== null;
+    activePointersRef.current.delete(e.pointerId);
+    if (wasPinching) {
+      if (activePointersRef.current.size < 2) pinchRef.current = null;
+      return;
+    }
 
     if (dragBraaRef.current) {
       const d = dragBraaRef.current;
@@ -1458,6 +1670,48 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     }
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    const panStepNm = scaleNmPerScreen * (e.shiftKey ? 0.25 : 0.1);
+    const pan = (bearing: number) => {
+      const next = destinationPoint(centerLat, centerLon, bearing, panStepNm);
+      onViewportChange(next.lat, next.lon, scaleNmPerScreen);
+    };
+    switch (e.key) {
+      case 'ArrowUp':
+        e.preventDefault();
+        pan(0);
+        break;
+      case 'ArrowDown':
+        e.preventDefault();
+        pan(180);
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        pan(270);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        pan(90);
+        break;
+      case '+':
+      case '=':
+        e.preventDefault();
+        zoomAt(size.width / 2, size.height / 2, 0.8);
+        break;
+      case '-':
+      case '_':
+        e.preventDefault();
+        zoomAt(size.width / 2, size.height / 2, 1.25);
+        break;
+      case '0':
+        e.preventDefault();
+        onResetView();
+        break;
+      default:
+        break;
+    }
+  };
+
   const cursorBullseye = computeBullseye(
     bullseye.lat,
     bullseye.lon,
@@ -1466,8 +1720,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     settings.useMagnetic ? magneticVarDeg : 0
   );
 
-  const scaleBarNm = scaleNmPerScreen > 220 ? 50 : scaleNmPerScreen > 100 ? 25 : 10;
-  const scaleBarPx = Math.round(scaleBarNm * pixelsPerNm);
+  const scaleBar = chooseScaleBar(pixelsPerNm, settings.units);
   const isLightHud = isLightMapSurface(settings.theme, settings.mapLayer);
   const activeLayerDef = getMapLayerDef(settings.mapLayer);
 
@@ -1480,10 +1733,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     >
       <canvas
         ref={canvasRef}
+        tabIndex={0}
+        role="application"
+        aria-label="Tactical radar scope. Arrow keys pan, plus and minus zoom, zero recentres on bullseye."
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onKeyDown={handleKeyDown}
         onContextMenu={(e) => e.preventDefault()}
+        style={{ touchAction: 'none' }}
         className={`w-full h-full block ${
           toolMode === 'BRAA' || toolMode === 'WATCH_ZONE'
             ? 'cursor-crosshair'
@@ -1665,13 +1924,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             className={`h-1.5 border-b border-x ${
               isLightHud ? 'border-slate-800' : 'border-cyan-400/80'
             }`}
-            style={{ width: `${Math.max(24, Math.min(120, scaleBarPx))}px` }}
+            style={{ width: `${scaleBar.widthPx}px` }}
           />
-          <span>
-            {settings.units === 'METRIC'
-              ? `${Math.round(scaleBarNm * 1.852)} km`
-              : `${scaleBarNm} NM`}
-          </span>
+          <span>{scaleBar.label}</span>
         </div>
         {activeLayerDef.urlTemplate && (
           <>

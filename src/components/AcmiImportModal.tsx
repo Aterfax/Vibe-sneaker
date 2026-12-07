@@ -3,6 +3,7 @@ import { FileUp, Play, Server, X } from 'lucide-react';
 import { AcmiMission } from '../types/gci';
 import { generateSampleAcmiText, parseAcmiText } from '../utils/acmiParser';
 import { MAX_ACMI_FILE_BYTES, formatBytes, importAcmiFile, ImportProgress } from '../utils/acmiImport';
+import { useModalA11y } from './useModalA11y';
 
 interface AcmiImportModalProps {
   open: boolean;
@@ -21,6 +22,7 @@ export const AcmiImportModal: React.FC<AcmiImportModalProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ImportProgress | null>(null);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   if (!open) return null;
 
@@ -64,7 +66,7 @@ export const AcmiImportModal: React.FC<AcmiImportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-      <div className="w-full max-w-xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Import Tacview ACMI recording" tabIndex={-1} className="w-full max-w-xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden outline-none">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
             Client-Side Tacview ACMI Playback &amp; Feeds

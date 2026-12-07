@@ -9,6 +9,12 @@ export function normalizeAngle(deg: number): number {
   return res < 0 ? res + 360 : res;
 }
 
+/** Normalise a longitude to [-180, 180). */
+export function normalizeLongitude(lon: number): number {
+  const res = ((lon + 180) % 360 + 360) % 360;
+  return res - 180;
+}
+
 export function shortestAngleDiff(fromDeg: number, toDeg: number): number {
   let diff = normalizeAngle(toDeg) - normalizeAngle(fromDeg);
   if (diff > 180) diff -= 360;
@@ -65,7 +71,7 @@ export function destinationPoint(
 
   return {
     lat: phi2 * RAD_TO_DEG,
-    lon: lambda2 * RAD_TO_DEG,
+    lon: normalizeLongitude(lambda2 * RAD_TO_DEG),
   };
 }
 
@@ -303,18 +309,24 @@ export function isPointInWatchZone(wz: WatchZone, lat: number, lon: number): boo
   return dist <= wz.radiusNm;
 }
 
+function degreesMinutes(absValue: number): { deg: number; min: string } {
+  // Round total minutes first so 41.9999999 carries into degrees instead of
+  // formatting as the invalid 41°60.00'.
+  const totalMinutes = Math.round(absValue * 60 * 100) / 100;
+  const deg = Math.floor(totalMinutes / 60);
+  const min = totalMinutes - deg * 60;
+  return { deg, min: min.toFixed(2).padStart(5, '0') };
+}
+
 export function formatCoords(lat: number, lon: number): string {
   const latHem = lat >= 0 ? 'N' : 'S';
-  const lonHem = lon >= 0 ? 'E' : 'W';
-  const absLat = Math.abs(lat);
-  const absLon = Math.abs(lon);
-  const latDeg = Math.floor(absLat);
-  const latMin = ((absLat - latDeg) * 60).toFixed(2).padStart(5, '0');
-  const lonDeg = Math.floor(absLon);
-  const lonMin = ((absLon - lonDeg) * 60).toFixed(2).padStart(5, '0');
-  return `${latHem}${latDeg.toString().padStart(2, '0')}°${latMin}' ${lonHem}${lonDeg
+  const normalizedLon = normalizeLongitude(lon);
+  const lonHem = normalizedLon >= 0 ? 'E' : 'W';
+  const latDm = degreesMinutes(Math.min(90, Math.abs(lat)));
+  const lonDm = degreesMinutes(Math.abs(normalizedLon));
+  return `${latHem}${latDm.deg.toString().padStart(2, '0')}°${latDm.min}' ${lonHem}${lonDm.deg
     .toString()
-    .padStart(3, '0')}°${lonMin}'`;
+    .padStart(3, '0')}°${lonDm.min}'`;
 }
 
 export function formatDuration(seconds: number): string {
