@@ -7,8 +7,8 @@ Named for Linesman, the British air-defence radar system.
 
 Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,
-warning/threat rings, watch zones, a threat matrix, an airspace roster and
-an operator scratch pad, fed by:
+warning/threat rings, watch zones, a threat matrix, an airspace roster, a
+map explorer and an operator scratch pad, fed by:
 
 - live Tacview real-time telemetry (ACMI) streams, relayed by the server
   from an operator-configured roster — by default Hoggit Georgia At War
@@ -31,7 +31,11 @@ relief) or a vector-radar layer with adjustable opacity, three themes
 Track icons and labels can be toggled independently, trail length is
 adjustable (0–60 points), and data-block density is selectable; label
 decluttering prioritises selected, watched and hostile tracks. Pan and
-zoom work by mouse, keyboard and pinch. Cursor and selected-track
+zoom work by mouse, keyboard and pinch, from theatre-wide down to a 4 NM
+viewport — close enough for a single airfield to fill the screen, with a
+viewport-width readout and range rings that step down to 1 NM. Airbases
+render on live feeds and the simulation (imported recordings hide them,
+as their theatre is not always known). Cursor and selected-track
 coordinates read out in DDM (default), DMS or MGRS (WGS84 UTM, including
 the Norway and Svalbard zone exceptions), with all three formats shown in
 the inspector.
@@ -79,13 +83,19 @@ recording reference time). Hack timers can be added, paused and reset from
 the ribbon. The scratch pad is a persistent notepad stored only in the
 browser.
 
-**Theatres.** All eleven DCS theatres are supported, one data file each
-under `src/data/theaters/`: Caucasus, Persian Gulf, Syria, Afghanistan,
-Falklands, Kola, Marianas, Nevada, Normandy, Sinai and The Channel. Each
-provides centre, bullseye, approximate magnetic variation and airbases, so
-live servers and imported recordings centre correctly on any map. Beyond
-the first three, airbase coalition is neutral (ownership is
-mission-dependent) and there is no built-in simulation traffic.
+**Theatres and Map Explorer.** All eleven DCS theatres are supported, one
+data file each under `src/data/theaters/`: Caucasus, Persian Gulf, Syria,
+Afghanistan, Falklands, Kola, Marianas, Nevada, Normandy, Sinai and The
+Channel. Each provides centre, bullseye, approximate magnetic variation
+and a complete airbase list (306 airbases in total, with ICAO, elevation,
+runway heading and TACAN where applicable), so live servers and imported
+recordings centre correctly on any map. Caucasus, Persian Gulf and Syria
+carry geographic coalition assignments; beyond those, airbase coalition
+is neutral (ownership is mission-dependent) and there is no built-in
+simulation traffic. The Map Explorer view browses any theatre without
+live objects — no feed connection — with airbase search by name or ICAO,
+click-to-centre at airfield scale, and a details panel giving coordinates
+and bullseye BRAA for the selected airbase.
 
 **Operator state.** Settings, watch zones, warning/threat rings and
 per-track tags are kept per theatre; type tags, profiles and watched-track
@@ -95,8 +105,8 @@ or server switch does not wipe the operator's setup. The layout adapts to
 small screens with drawers for the panels.
 
 New to the interface? The **Tour** button at the top right runs a guided
-walkthrough of the scope, panels, roster, threat matrix and operator tools,
-highlighting each control in place.
+walkthrough of the scope, panels, roster, threat matrix, map explorer and
+operator tools, highlighting each control in place.
 
 ## Screenshots
 
@@ -118,6 +128,11 @@ Picture Call: grouped hostile picture and flight-specific bogey-dope BRAA
 calls, ready to read out or copy:
 
 ![Linesman Tactical Picture Call dialog with grouped hostile picture and per-flight BRAA calls](docs/screenshots/picture-call.jpg)
+
+Map Explorer: browsing a theatre's airbases without live objects, centred
+on a selected airfield:
+
+![Map Explorer showing the Caucasus airbase list, selected airbase details and the scope centred on the airfield](docs/screenshots/explorer.jpg)
 
 ## Requirements
 
@@ -191,7 +206,8 @@ coordinate-format switching, display toggles, non-Hoggit theatre
 resolution, tagging with profile rings and `@tag` search, roster
 multi-select bulk tagging and type tags, endpoint redaction, keyboard
 pan/zoom, watch bubbles and operator-state persistence, ACMI sample/zip
-import and playback, picture call, and the mobile inspector drawer. It
+import and playback, picture call, the guided interface tour, the map
+explorer, and the mobile inspector drawer. It
 never depends on the live Tacview feed or map tiles. First run needs the
 browser once: `npx playwright install chromium`.
 
@@ -261,10 +277,13 @@ Whitelist behaviour can be tuned with `TACVIEW_WHITELIST_MODE`,
 - `server.ts` — Express server: static hosting plus the Tacview relay.
 - `server-utils.ts` — relay policy helpers (whitelist, IP checks, rate
   limiting, public roster redaction), unit-tested in `tests/`.
-- `src/` — React/TypeScript client: radar canvas, panels, roster and
-  threat views, ACMI parser and import worker, geo/BRAA maths, coordinate
-  formats, tag/profile logic, simulation engine and operator-state
-  persistence.
+- `src/` — React/TypeScript client: radar canvas, panels, roster, threat
+  and map-explorer views, guided tour, ACMI parser and import worker,
+  geo/BRAA maths, coordinate formats, tag/profile logic, simulation
+  engine and operator-state persistence.
+- `deploy/` — full-stack deployment script (`install.sh` with install,
+  uninstall, status and verify) and its documentation; see
+  [deploy/README.md](deploy/README.md).
 - `src/data/theaters/` — one file per DCS theatre, aggregated by
   `index.ts`.
 - `config/servers.json` — default operator server roster and whitelist.
