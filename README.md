@@ -10,7 +10,8 @@ threat/warning rings, watch zones and a threat matrix, fed by:
   an operator-configured roster (Hoggit GAW/PGAW/SAW/TNN by default),
 - a built-in local simulation, or
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
-  up to 256 MB — parsed locally in a background worker with progress.
+  up to 256 MB — parsed entirely in your browser in a background worker with
+  progress. Recordings are never uploaded to the server.
 
 ## Screenshots
 
