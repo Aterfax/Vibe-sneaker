@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Map as MapIcon, Search, X } from 'lucide-react';
 import { THEATERS } from '../data/theaters/index';
 import type { ScopeSettings, WatchZone } from '../types/gci';
@@ -6,6 +6,8 @@ import { airbaseBullseyeBraa, filterAirbases } from '../utils/airbase';
 import { formatCoordinates } from '../utils/coords';
 import { formatBearing } from '../utils/geo';
 import { RadarCanvas } from './RadarCanvas';
+
+const MapLibreScope = lazy(() => import('./MapLibreScope'));
 
 export interface ExplorerViewport {
   centerLat: number;
@@ -310,6 +312,35 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         )}
       </aside>
 
+      {localSettings.mapLayer === 'maplibre-3d' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center bg-slate-950 text-xs uppercase tracking-widest text-slate-300">
+              Loading 3D terrain…
+            </div>
+          }
+        >
+          <MapLibreScope
+            centerLat={viewport.centerLat}
+            centerLon={viewport.centerLon}
+            scaleNmPerScreen={viewport.scaleNm}
+            bullseye={theater.bullseye}
+            airbases={theater.airbases}
+            watchZones={watchZones}
+            tracks={[]}
+            selectedTrackId={null}
+            selectedTrackIds={EMPTY_SET}
+            settings={localSettings}
+            explorerMode
+            selectedAirbaseId={selectedAirbaseId}
+            onSelectTrack={noop}
+            onSelectAirbase={onSelectAirbase}
+            onViewportChange={(lat, lon, scale) =>
+              onViewportChange({ centerLat: lat, centerLon: lon, scaleNm: scale })
+            }
+          />
+        </Suspense>
+      ) : (
       <RadarCanvas
         centerLat={viewport.centerLat}
         centerLon={viewport.centerLon}
@@ -350,6 +381,7 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         selectedAirbaseId={selectedAirbaseId}
         onSelectAirbase={onSelectAirbase}
       />
+      )}
     </main>
   );
 };

@@ -26,7 +26,8 @@ map explorer and an operator scratch pad, fed by:
 **Scope.** APP-6-style track symbols with velocity leaders and breadcrumb
 trails, bullseye azimuth radials and range rings, airbases with runway
 headings, Esri basemaps (dark gray, imagery, topo, light gray, streets,
-relief) or a vector-radar layer with adjustable opacity, three themes
+relief), a vector-radar layer, or a MapLibre GL 3D terrain layer
+(pitched camera, tracks at altitude with ground stalks), with adjustable opacity, three themes
 (Radar, Amber, Day), imperial/metric units and magnetic/true headings.
 Track icons and labels can be toggled independently, trail length is
 adjustable (0–60 points), and data-block density is selectable; label

@@ -160,7 +160,8 @@ export type MapLayerId =
   | 'esri-light-gray'
   | 'esri-streets'
   | 'esri-relief'
-  | 'vector-radar';
+  | 'vector-radar'
+  | 'maplibre-3d';
 export type UnitSystem = 'IMPERIAL' | 'METRIC';
 export type DataBlockDensity = 'FULL' | 'COMPACT' | 'MINIMAL';
 export type CoordinateFormat = 'DDM' | 'DMS' | 'MGRS';

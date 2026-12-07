@@ -68,7 +68,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'layers',
     title: 'Layers, zones and profiles',
-    body: 'This tab controls the picture: basemap and overlays, track icons and labels, trail length, data-block density and coordinate format (DDM, DMS or MGRS). It also holds your watch bubbles and tag profiles, which turn tags into default warning and threat rings.',
+    body: 'This tab controls the picture: basemap (including a 3D terrain layer with tracks at altitude) and overlays, track icons and labels, trail length, data-block density and coordinate format (DDM, DMS or MGRS). It also holds your watch bubbles and tag profiles, which turn tags into default warning and threat rings.',
     target: 'left-panel',
   },
   {

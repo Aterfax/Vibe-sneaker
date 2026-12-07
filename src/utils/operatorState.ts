@@ -74,6 +74,7 @@ export function sanitizeSettings(raw: unknown, defaults: ScopeSettings): ScopeSe
         'esri-streets',
         'esri-relief',
         'vector-radar',
+        'maplibre-3d',
       ] as const,
       defaults.mapLayer
     ),

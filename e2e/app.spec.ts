@@ -508,6 +508,23 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
     expect(streamRequests).toEqual([]);
   });
+
+  test('3D terrain layer mounts MapLibre and switches back to 2D', async ({ page }) => {
+    await gotoLocalSim(page);
+    await page.getByLabel('Map Layer').selectOption('maplibre-3d');
+    // Either the GL map mounts or the WebGL fallback explains itself;
+    // both are acceptable in headless CI, a crash is not.
+    const gl = page.getByTestId('maplibre-3d');
+    const fallback = page.getByTestId('maplibre-3d-fallback');
+    await expect(gl.or(fallback)).toBeVisible({ timeout: 20000 });
+    if (await gl.isVisible()) {
+      await expect(gl.locator('canvas.maplibregl-canvas')).toBeVisible({
+        timeout: 20000,
+      });
+    }
+    await page.getByLabel('Map Layer').selectOption('esri-dark-gray');
+    await expect(scopeCanvas(page)).toBeVisible();
+  });
 });
 
 /** Minimal stored-method (no compression) ZIP writer for the upload fixture. */
