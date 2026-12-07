@@ -275,16 +275,27 @@ export function sanitizeHostInput(rawHost: unknown): string | null {
 }
 
 /**
- * Client identity for stream caps. `X-Forwarded-For` is only honoured when
+ * Client identity for stream caps. Forwarded headers are only honoured when
  * the operator declares a trusted reverse proxy (TRUST_PROXY=true); otherwise
- * any client could spoof it and evade per-IP limits.
+ * any client could spoof them and evade per-IP limits.
+ *
+ * `X-Forwarded-For` alone is not trustworthy even behind a proxy: some
+ * proxies (Cloudflare included) append the real client address to a
+ * client-supplied header instead of replacing it, so the first entry can be
+ * spoofed. When the proxy overwrites a single-value client-IP header (e.g.
+ * Cloudflare's `CF-Connecting-IP`), the operator can name it via
+ * CLIENT_IP_HEADER and it takes precedence over `X-Forwarded-For`.
  */
 export function getClientIp(
   forwardedFor: string | string[] | undefined,
   remoteAddress: string | undefined,
-  trustProxy: boolean
+  trustProxy: boolean,
+  clientIpHeader?: string | string[] | undefined
 ): string {
   if (trustProxy) {
+    const single = Array.isArray(clientIpHeader) ? clientIpHeader[0] : clientIpHeader;
+    const fromHeader = single?.trim();
+    if (fromHeader && net.isIP(fromHeader) !== 0) return fromHeader;
     const header = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
     const first = header?.split(',')[0]?.trim();
     if (first && net.isIP(first) !== 0) return first;

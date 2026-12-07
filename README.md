@@ -139,7 +139,11 @@ above bound abuse, but if you deploy it publicly and want access control,
 put it behind an authenticating reverse proxy. If that proxy sets
 `X-Forwarded-For`, also set `TRUST_PROXY=true` so per-IP limits use the real
 client address; leave it unset otherwise, as the header is spoofable by
-direct clients.
+direct clients. Note some proxies (Cloudflare) append the real address to a
+client-supplied `X-Forwarded-For` instead of replacing it, leaving its first
+entry spoofable; behind Cloudflare also set
+`CLIENT_IP_HEADER=cf-connecting-ip` so limits use the header Cloudflare
+overwrites.
 
 Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
 `MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30),

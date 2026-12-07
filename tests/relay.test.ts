@@ -31,6 +31,20 @@ describe('getClientIp', () => {
     assert.equal(getClientIp('not-an-ip', '10.0.0.9', true), '10.0.0.9');
     assert.equal(getClientIp(undefined, undefined, true), 'unknown');
   });
+
+  test('prefers the proxy-overwritten client-IP header over spoofable XFF', () => {
+    // Cloudflare appends the real address to a client-supplied
+    // X-Forwarded-For, so the first entry is attacker-controlled; the
+    // single-value header it overwrites (CF-Connecting-IP) is not.
+    assert.equal(getClientIp('1.2.3.4, 203.0.113.7', '10.0.0.9', true, '203.0.113.7'), '203.0.113.7');
+    assert.equal(getClientIp('1.2.3.4', '10.0.0.9', true, '2001:db8::1'), '2001:db8::1');
+  });
+
+  test('ignores the client-IP header without proxy trust or when invalid', () => {
+    assert.equal(getClientIp('1.2.3.4', '10.0.0.9', false, '203.0.113.7'), '10.0.0.9');
+    assert.equal(getClientIp('1.2.3.4, 10.0.0.1', '10.0.0.9', true, 'not-an-ip'), '1.2.3.4');
+    assert.equal(getClientIp(undefined, '10.0.0.9', true, ''), '10.0.0.9');
+  });
 });
 
 describe('public roster redaction', () => {
