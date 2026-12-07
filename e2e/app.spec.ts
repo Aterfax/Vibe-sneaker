@@ -75,6 +75,22 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByText(/^14:\d{2}:\d{2}Z$/).first()).toBeVisible();
   });
 
+  test('scratch pad persists notes across reload and closes with Escape', async ({ page }) => {
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: /Scratch Pad/ }).click();
+    const notes = page.getByLabel('Scratch pad notes');
+    await expect(notes).toBeVisible();
+    await notes.fill('freq 251.0\nTOT 1415Z');
+    // Debounced save, then reload: notes are restored from localStorage.
+    await page.waitForTimeout(400);
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: /Scratch Pad/ }).click();
+    await expect(page.getByLabel('Scratch pad notes')).toHaveValue('freq 251.0\nTOT 1415Z');
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('Scratch pad notes')).toBeHidden();
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radio } from 'lucide-react';
+import { NotebookPen, Radio } from 'lucide-react';
 
 export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS';
 
@@ -8,6 +8,8 @@ interface HeaderBarProps {
   onSelectView: (view: ActiveWorkspaceView) => void;
   onOpenImport: () => void;
   onOpenPictureCall: () => void;
+  scratchPadOpen: boolean;
+  onToggleScratchPad: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -15,6 +17,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onSelectView,
   onOpenImport,
   onOpenPictureCall,
+  scratchPadOpen,
+  onToggleScratchPad,
 }) => {
   return (
     <header className="h-13 px-5 flex items-center justify-between gap-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0">
@@ -72,7 +76,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </nav>
 
       {/* Zone 3: 1 primary action */}
-      <div className="flex items-center shrink-0">
+      <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onToggleScratchPad}
+          aria-pressed={scratchPadOpen}
+          className={`flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+            scratchPadOpen
+              ? 'border-cyan-500 text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950'
+              : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+          }`}
+        >
+          <NotebookPen className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Scratch Pad</span>
+        </button>
         <button
           type="button"
           onClick={onOpenPictureCall}

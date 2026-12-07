@@ -7,6 +7,7 @@ import { MissionRibbon } from './components/MissionRibbon';
 import { PictureModal } from './components/PictureModal';
 import { NewWatchZoneSpec, RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
 import { RightInspectorPanel } from './components/RightInspectorPanel';
+import { ScratchPad } from './components/ScratchPad';
 import { ServerManagerModal } from './components/ServerManagerModal';
 import { ThreatMatrixView } from './components/ThreatMatrixView';
 import { THEATERS } from './data/theaters';
@@ -326,6 +327,7 @@ export default function App() {
   const [selectedWatchZoneId, setSelectedWatchZoneId] = useState<string | null>(null);
   const [pictureOpen, setPictureOpen] = useState<boolean>(false);
   const [importOpen, setImportOpen] = useState<boolean>(false);
+  const [scratchPadOpen, setScratchPadOpen] = useState<boolean>(false);
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
   const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
 
@@ -913,7 +915,10 @@ export default function App() {
         onSelectView={setActiveView}
         onOpenImport={() => setImportOpen(true)}
         onOpenPictureCall={() => setPictureOpen(true)}
+        scratchPadOpen={scratchPadOpen}
+        onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
       />
+      <ScratchPad open={scratchPadOpen} onClose={() => setScratchPadOpen(false)} />
 
       <MissionRibbon
         servers={servers}

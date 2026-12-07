@@ -7,7 +7,8 @@ Named for Linesman, the British air-defence radar system.
 
 Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,
-threat/warning rings, watch zones and a threat matrix, fed by:
+threat/warning rings, watch zones, a threat matrix and an operator
+scratch pad (notes persisted in the browser only), fed by:
 
 - live Tacview real-time telemetry (ACMI) streams, relayed by the server from
   an operator-configured roster (Hoggit GAW/PGAW/SAW/TNN by default),
