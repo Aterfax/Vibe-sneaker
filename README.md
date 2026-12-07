@@ -41,6 +41,11 @@ npm test        # unit tests (node:test via tsx)
 npm run build   # production bundle
 ```
 
+GitHub Actions runs the same checks plus `npm audit --audit-level=high` on
+every push to `main` and every pull request, on Node 22 and 24
+(`.github/workflows/ci.yml`). Dependabot proposes weekly npm and
+GitHub Actions updates.
+
 ## Server roster and relay security
 
 Browsers never dial Tacview endpoints directly and cannot supply arbitrary
