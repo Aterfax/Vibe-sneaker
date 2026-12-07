@@ -5,9 +5,9 @@ import {
   computeBullseye,
   formatAltitude,
   formatBearing,
-  formatCoords,
   formatSpeed,
 } from '../utils/geo';
+import { formatCoordinates } from '../utils/coords';
 import { buildCsv } from '../utils/csv';
 
 interface AirspaceRosterViewProps {
@@ -223,7 +223,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                     {be.formatted}
                   </td>
                   <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {formatCoords(track.lat, track.lon)}
+                    {formatCoordinates(track.lat, track.lon, settings.coordinateFormat)}
                   </td>
                   <td className="py-2.5 px-4 text-right">
                     <div className="inline-flex items-center gap-1.5">

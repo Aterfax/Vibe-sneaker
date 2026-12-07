@@ -18,6 +18,7 @@ import {
   TrackDomain,
   WatchZone,
   WatchZoneShape,
+  CoordinateFormat,
 } from '../types/gci';
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
@@ -410,6 +411,29 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                   }`}
                 >
                   {d === 'FULL' ? 'Full' : d === 'COMPACT' ? 'Compact' : 'Minimal'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mb-2">
+              Coordinate Format
+            </h3>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              {(['DDM', 'DMS', 'MGRS'] as CoordinateFormat[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => onUpdateSettings({ coordinateFormat: f })}
+                  aria-pressed={settings.coordinateFormat === f}
+                  className={`py-1 text-[11px] font-medium rounded transition-colors ${
+                    settings.coordinateFormat === f
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {f}
                 </button>
               ))}
             </div>

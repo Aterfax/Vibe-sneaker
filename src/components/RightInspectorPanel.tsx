@@ -23,11 +23,11 @@ import {
   formatAltitude,
   formatBearing,
   formatBrevityCall,
-  formatCoords,
   formatDistance,
   formatDuration,
   formatSpeed,
 } from '../utils/geo';
+import { formatCoordinates, formatDDM, formatDMS, formatMGRS } from '../utils/coords';
 
 interface RightInspectorPanelProps {
   tracks: RadarTrack[];
@@ -222,7 +222,17 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               {selectedTrack.fuelPct !== undefined && (
                 <span>FUEL {Math.round(selectedTrack.fuelPct)}%</span>
               )}
-              <span>{formatCoords(selectedTrack.lat, selectedTrack.lon)}</span>
+              <span>{formatCoordinates(selectedTrack.lat, selectedTrack.lon, settings.coordinateFormat)}</span>
+            </div>
+
+            {/* Detailed coordinates in every format */}
+            <div className="grid grid-cols-[3rem_1fr] gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="font-semibold">DDM</span>
+              <span className="select-text">{formatDDM(selectedTrack.lat, selectedTrack.lon)}</span>
+              <span className="font-semibold">DMS</span>
+              <span className="select-text">{formatDMS(selectedTrack.lat, selectedTrack.lon)}</span>
+              <span className="font-semibold">MGRS</span>
+              <span className="select-text">{formatMGRS(selectedTrack.lat, selectedTrack.lon)}</span>
             </div>
 
             {/* GCI Quick Actions */}

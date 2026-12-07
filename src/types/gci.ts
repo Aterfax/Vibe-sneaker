@@ -154,6 +154,7 @@ export type MapLayerId =
   | 'vector-radar';
 export type UnitSystem = 'IMPERIAL' | 'METRIC';
 export type DataBlockDensity = 'FULL' | 'COMPACT' | 'MINIMAL';
+export type CoordinateFormat = 'DDM' | 'DMS' | 'MGRS';
 
 export interface ScopeSettings {
   theme: ScopeTheme;
@@ -167,6 +168,7 @@ export interface ScopeSettings {
   showThreatRings: boolean;
   showTrails: boolean;
   dataBlockDensity: DataBlockDensity;
+  coordinateFormat: CoordinateFormat;
   audioAlerts: boolean;
   useMagnetic: boolean;
 }

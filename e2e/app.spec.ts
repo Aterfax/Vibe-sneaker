@@ -91,6 +91,25 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByLabel('Scratch pad notes')).toBeHidden();
   });
 
+  test('coordinate format switches to MGRS and persists', async ({ page }) => {
+    await gotoLocalSim(page);
+    // Inspector detailed-coords block lists all three formats.
+    await expect(page.getByText('MGRS', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'LAYERS' }).click();
+    await page.getByRole('button', { name: 'MGRS', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'MGRS', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: 'LAYERS' }).click();
+    await expect(page.getByRole('button', { name: 'MGRS', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();

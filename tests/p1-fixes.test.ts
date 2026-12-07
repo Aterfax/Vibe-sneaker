@@ -59,6 +59,7 @@ const DEFAULT_SETTINGS: ScopeSettings = {
   showThreatRings: true,
   showTrails: true,
   dataBlockDensity: 'FULL',
+  coordinateFormat: 'DDM',
   audioAlerts: false,
   useMagnetic: true,
 };
