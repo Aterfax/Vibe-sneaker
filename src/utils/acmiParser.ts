@@ -595,12 +595,25 @@ export class StreamingAcmiSession {
   private refLon = 0;
   private refLat = 0;
   private currentTimeSec = 0;
+  private hasFrameTime = false;
+  private referenceTimeIso = '';
   private lastHistoryTimeSec = -999;
   private entities = new Map<string, RawEntityState>();
   private historyMap = new Map<string, { lat: number; lon: number; altFt: number; t: number }[]>();
   private lineBuffer = '';
   private continuationBuffer = '';
   private bullseye: { lat: number; lon: number; isBlue: boolean } | null = null;
+
+  /**
+   * Mission clock for the live feed: recording reference time plus the
+   * latest frame offset. Null until the first frame timestamp arrives.
+   * With a delayed feed (e.g. Tacview's 10-minute delay) this correctly
+   * lags real Zulu time.
+   */
+  getMissionClock(): { referenceTimeIso: string; elapsedSec: number } | null {
+    if (!this.hasFrameTime) return null;
+    return { referenceTimeIso: this.referenceTimeIso, elapsedSec: this.currentTimeSec };
+  }
 
   getBullseye(): { lat: number; lon: number } | null {
     return this.bullseye ? { lat: this.bullseye.lat, lon: this.bullseye.lon } : null;
@@ -648,6 +661,7 @@ export class StreamingAcmiSession {
         const parsedTime = parseFloat(line.slice(1));
         if (!Number.isNaN(parsedTime)) {
           this.currentTimeSec = parsedTime;
+          this.hasFrameTime = true;
           dirty = true;
         }
         continue;
@@ -665,6 +679,7 @@ export class StreamingAcmiSession {
           const val = parts[i].slice(eq + 1);
           if (key === 'ReferenceLongitude') this.refLon = parseFloat(val) || 0;
           else if (key === 'ReferenceLatitude') this.refLat = parseFloat(val) || 0;
+          else if (key === 'ReferenceTime') this.referenceTimeIso = val.trim();
         }
         continue;
       }

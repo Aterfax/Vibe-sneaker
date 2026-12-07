@@ -14,7 +14,7 @@ import {
   extractAcmiTextFromZip,
   importAcmiFile,
 } from '../src/utils/acmiImport.ts';
-import { formatAcmiZulu, formatUtcZulu } from '../src/utils/clock.ts';
+import { formatAcmiZulu, formatLocalTime, formatMissionElapsed, formatUtcZulu } from '../src/utils/clock.ts';
 import { buildCsv, escapeCsvCell } from '../src/utils/csv.ts';
 import { computeBraa } from '../src/utils/geo.ts';
 import {
@@ -72,6 +72,39 @@ describe('live clock formatting', () => {
   test('ACMI timestamps are reference time plus elapsed', () => {
     assert.equal(formatAcmiZulu('2026-12-06T14:00:00Z', 3661), '15:01:01Z');
     assert.equal(formatAcmiZulu('not-a-date', 125), 'T+02:05');
+    assert.equal(formatAcmiZulu('not-a-date', 3725), 'T+1:02:05');
+  });
+
+  test('local time uses the requested timezone with abbreviation', () => {
+    const winter = new Date('2026-12-07T15:30:37Z');
+    assert.equal(formatLocalTime(winter, 'Europe/London'), '15:30:37 GMT');
+    assert.equal(formatLocalTime(winter, 'America/New_York'), '10:30:37 EST');
+    const summer = new Date('2026-07-07T15:30:37Z');
+    assert.equal(formatLocalTime(summer, 'Europe/London'), '16:30:37 BST');
+    assert.equal(formatLocalTime(new Date('invalid')), '--:--:--');
+  });
+
+  test('mission elapsed formats under and over an hour', () => {
+    assert.equal(formatMissionElapsed(0), 'T+00:00');
+    assert.equal(formatMissionElapsed(125), 'T+02:05');
+    assert.equal(formatMissionElapsed(3725), 'T+1:02:05');
+  });
+
+  test('streaming session exposes the live mission clock', () => {
+    const session = new StreamingAcmiSession();
+    assert.equal(session.getMissionClock(), null);
+    session.feedChunk(
+      '0,ReferenceTime=2026-12-07T14:00:00Z,ReferenceLatitude=42,ReferenceLongitude=41\n' +
+        '#600\n101,T=0|0|3000,Name=Viper,Type=Air+FixedWing,Color=Blue\n'
+    );
+    assert.deepEqual(session.getMissionClock(), {
+      referenceTimeIso: '2026-12-07T14:00:00Z',
+      elapsedSec: 600,
+    });
+    // Mission time is reference + frame offset, lagging real Zulu on a
+    // delayed feed.
+    const clock = session.getMissionClock()!;
+    assert.equal(formatAcmiZulu(clock.referenceTimeIso, clock.elapsedSec), '14:10:00Z');
   });
 });
 

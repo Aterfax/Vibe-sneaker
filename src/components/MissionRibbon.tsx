@@ -38,6 +38,8 @@ interface MissionRibbonProps {
   onSeekAcmi: (sec: number) => void;
   onExitAcmi: () => void;
   zuluTime: string;
+  localTime: string;
+  missionTime: string;
   isPlaying: boolean;
   simSpeed: number;
   onTogglePlay: () => void;
@@ -64,6 +66,8 @@ export const MissionRibbon: React.FC<MissionRibbonProps> = ({
   onSeekAcmi,
   onExitAcmi,
   zuluTime,
+  localTime,
+  missionTime,
   isPlaying,
   simSpeed,
   onTogglePlay,
@@ -212,12 +216,25 @@ export const MissionRibbon: React.FC<MissionRibbonProps> = ({
         )}
       </div>
 
-      {/* Center: Mission Zulu Clock & Hack Timers */}
+      {/* Center: Zulu / Local / Mission clocks & Hack Timers */}
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5 font-mono tabular-nums text-slate-800 dark:text-slate-200 pr-3 border-r border-slate-300 dark:border-slate-700">
+        <div className="flex items-center gap-3 font-mono tabular-nums text-slate-800 dark:text-slate-200 pr-3 border-r border-slate-300 dark:border-slate-700">
           <Clock className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">ZULU</span>
-          <span className="font-semibold">{zuluTime}</span>
+          <span className="flex items-center gap-1.5" title="Real UTC (Zulu) time">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">ZULU</span>
+            <span className="font-semibold">{zuluTime}</span>
+          </span>
+          <span className="flex items-center gap-1.5" title="Your local timezone time">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">LOCAL</span>
+            <span className="font-semibold">{localTime}</span>
+          </span>
+          <span
+            className="flex items-center gap-1.5"
+            title="Mission time: live feed, simulation or recording clock"
+          >
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">MISSION</span>
+            <span className="font-semibold text-amber-600 dark:text-amber-300">{missionTime}</span>
+          </span>
         </div>
 
         {hackTimers.map((ht) => (
