@@ -2,6 +2,7 @@
   "name": "overlord-gci",
   "version": "0.1.0",
   "description": "Browser-based Ground-Controlled Intercept (GCI) radar scope and tactical airspace management console for DCS World Tacview ACMI feeds.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {

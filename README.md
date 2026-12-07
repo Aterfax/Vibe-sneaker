@@ -83,3 +83,7 @@ Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
 - `src/` — React/TypeScript client: radar canvas, panels, ACMI parser,
   geo/BRAA maths, simulation engine and theatre data.
 - `config/servers.json` — default operator server roster and whitelist.
+
+## Licence
+
+MIT — see [LICENSE](LICENSE).
