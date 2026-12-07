@@ -10,6 +10,7 @@ import {
   buildWatchZoneFeatures,
   circleRing,
   scaleNmToZoom,
+  staticSourceKey,
   zoomToScaleNm,
 } from '../src/utils/maplibre3d';
 
@@ -114,4 +115,71 @@ test('range rings, watch zones, airbases, threat cap', () => {
     track({ id: `r${i}`, coalition: 'RED', threatRadiusNm: 40, lat: 42 + i * 0.01 })
   );
   assert.equal(buildThreatRingFeatures(many, 42, 42).features.length, 100);
+});
+
+test('GAW-scale picture: labels and payload stay bounded at 1,107 entities', () => {
+  // Measured GAW peak (2026-12-07 recording): 1,107 concurrent,
+  // ~20 air and the rest ground/sea/misc.
+  const tracks: RadarTrack[] = [];
+  for (let i = 0; i < 1107; i++) {
+    const domain = i < 20 ? 'AIR' : i < 745 ? 'GROUND' : 'SEA';
+    tracks.push(
+      track({
+        id: `t${i}`,
+        domain,
+        coalition: i % 2 ? 'RED' : 'BLUE',
+        lat: 41 + (i % 300) / 100,
+        lon: 40 + (i % 400) / 100,
+        threatRadiusNm: domain === 'AIR' && i % 2 ? 40 : undefined,
+      })
+    );
+  }
+  const fc = buildTrackFeatures(tracks, {
+    selectedIds: new Set(['t500']),
+    primaryId: 't500',
+    showIcons: true,
+    showLabels: true,
+  });
+  assert.equal(fc.features.length, 1107);
+  // Labels only for the 20 air tracks plus the selected ground track.
+  assert.equal(fc.features.filter((f) => f.properties.label !== '').length, 21);
+  // No unused properties: each one is cloned to the worker at 10 Hz.
+  assert.deepEqual(Object.keys(fc.features[0].properties).sort(), [
+    'coalition', 'domain', 'heading', 'id', 'label',
+    'primary', 'selected', 'showIcon', 'watched',
+  ]);
+  assert.equal(buildTrailFeatures(tracks, 25).features.length, 20);
+  assert.ok(buildThreatRingFeatures(tracks, 42, 42).features.length <= 100);
+});
+
+test('static source key is value-stable and changes on real edits', () => {
+  const zone: WatchZone = {
+    id: 'z1', label: 'CAP', shape: 'CIRCLE', lat: 42, lon: 42,
+    radiusNm: 20, widthNm: 40, heightNm: 20, angleDeg: 0,
+    watchCoalition: 'RED', enabled: true, breachedIds: [],
+  };
+  const base = {
+    airbases: [
+      { id: 'ab1', name: 'Batumi', icao: 'UGSB', coalition: 'BLUE' as const, lat: 41.6, lon: 41.6, elevationFt: 105, runwayHdg: 126 },
+    ],
+    selectedAirbaseId: null,
+    showAirbases: true,
+    bullseye: { name: 'BULLSEYE', lat: 42, lon: 42 },
+    ringStepNm: 25,
+    showRings: true,
+    watchZones: [zone],
+  };
+  // Fresh objects with the same values (per-render prop rebuilds)
+  // must not trigger a re-send.
+  assert.equal(
+    staticSourceKey(base),
+    staticSourceKey({ ...base, bullseye: { ...base.bullseye }, watchZones: [{ ...zone }] })
+  );
+  assert.notEqual(staticSourceKey(base), staticSourceKey({ ...base, selectedAirbaseId: 'ab1' }));
+  assert.notEqual(staticSourceKey(base), staticSourceKey({ ...base, ringStepNm: 10 }));
+  assert.notEqual(staticSourceKey(base), staticSourceKey({ ...base, showAirbases: false }));
+  assert.notEqual(
+    staticSourceKey(base),
+    staticSourceKey({ ...base, watchZones: [{ ...zone, breachedIds: ['x'] }] })
+  );
 });

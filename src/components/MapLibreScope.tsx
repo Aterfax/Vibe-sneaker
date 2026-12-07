@@ -14,6 +14,7 @@ import {
   buildTrailFeatures,
   buildWatchZoneFeatures,
   scaleNmToZoom,
+  staticSourceKey,
   zoomToScaleNm,
 } from '../utils/maplibre3d';
 import { ringStepNm } from '../utils/scopePerf';
@@ -225,6 +226,7 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
   const [failed, setFailed] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const updateTimer = useRef<number | null>(null);
+  const lastStaticKey = useRef<string | null>(null);
 
   // ---- map creation (once) ----
   useEffect(() => {
@@ -569,14 +571,31 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         })
       );
       set('trails', s.showTrails ? buildTrailFeatures(p.tracks, s.trailLength) : { type: 'FeatureCollection', features: [] });
-      set('airbases', s.showAirbases ? buildAirbaseFeatures(p.airbases, p.selectedAirbaseId ?? null) : { type: 'FeatureCollection', features: [] });
-      set(
-        'rings',
-        s.showRangeRings || s.showBullseyeGrid
-          ? buildRangeRingFeatures(p.bullseye, ringStepNm(p.scaleNmPerScreen))
-          : { type: 'FeatureCollection', features: [] }
-      );
-      set('watchzones', buildWatchZoneFeatures(p.watchZones));
+      // Static sources only re-send when their inputs actually change;
+      // at 10 Hz they otherwise cost ~1 ms/update of cloning plus
+      // worker re-indexing for data that has not moved.
+      const step = ringStepNm(p.scaleNmPerScreen);
+      const showRings = s.showRangeRings || s.showBullseyeGrid;
+      const staticKey = staticSourceKey({
+        airbases: p.airbases,
+        selectedAirbaseId: p.selectedAirbaseId ?? null,
+        showAirbases: s.showAirbases,
+        bullseye: p.bullseye,
+        ringStepNm: step,
+        showRings,
+        watchZones: p.watchZones,
+      });
+      if (staticKey !== lastStaticKey.current) {
+        lastStaticKey.current = staticKey;
+        set('airbases', s.showAirbases ? buildAirbaseFeatures(p.airbases, p.selectedAirbaseId ?? null) : { type: 'FeatureCollection', features: [] });
+        set(
+          'rings',
+          showRings
+            ? buildRangeRingFeatures(p.bullseye, step)
+            : { type: 'FeatureCollection', features: [] }
+        );
+        set('watchzones', buildWatchZoneFeatures(p.watchZones));
+      }
       set(
         'threats',
         s.showThreatRings

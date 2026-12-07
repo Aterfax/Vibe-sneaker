@@ -75,14 +75,15 @@ export function buildTrackFeatures(
     const primary = t.id === opts.primaryId;
     const labelWanted =
       opts.showLabels && (t.domain === 'AIR' || selected || !!t.watched);
+    // Only properties a layer expression or the click handler reads:
+    // every extra field is structured-cloned to the worker at 10 Hz
+    // for every track (~4 ms/update at GAW's 1,107-entity peak).
     features.push(
       point(t.lon, t.lat, {
         id: t.id,
-        callsign: t.callsign,
         coalition: coalitionColorKey(t.coalition),
         domain: t.domain,
         heading: t.headingDeg,
-        altitudeFt: Math.round(t.altitudeFt),
         label: labelWanted
           ? `${t.callsign}\n${t.domain === 'AIR' ? `FL${String(Math.round(t.altitudeFt / 100)).padStart(3, '0')}` : t.type}`
           : '',
@@ -194,6 +195,41 @@ export function buildWatchZoneFeatures(zones: WatchZone[]): GeoJsonCollection {
     });
   }
   return fc(features);
+}
+
+/**
+ * Change key for the static sources (airbases, range rings, watch
+ * zones). They only change on theatre/selection/toggle/zone edits,
+ * so re-sending them on every 10 Hz track tick wastes main-thread
+ * cloning and worker re-indexing; the component compares this key
+ * and only calls setData for them when it changes. Keyed on values,
+ * not object identity, because some props are rebuilt per render.
+ */
+export function staticSourceKey(args: {
+  airbases: Airbase[];
+  selectedAirbaseId: string | null;
+  showAirbases: boolean;
+  bullseye: { name: string; lat: number; lon: number };
+  ringStepNm: number;
+  showRings: boolean;
+  watchZones: WatchZone[];
+}): string {
+  const abs = args.showAirbases
+    ? args.airbases.map((ab) => `${ab.id}:${ab.coalition}:${ab.runwayHdg}`).join(',')
+    : '';
+  const zones = args.watchZones
+    .map(
+      (z) =>
+        `${z.id}:${z.enabled ? 1 : 0}:${z.shape}:${z.lat},${z.lon},${z.radiusNm},` +
+        `${z.widthNm},${z.heightNm},${z.angleDeg}:${z.breachedIds.length > 0 ? 1 : 0}`
+    )
+    .join(',');
+  return [
+    abs,
+    args.selectedAirbaseId ?? '',
+    args.showRings ? `${args.bullseye.name}:${args.bullseye.lat},${args.bullseye.lon}:${args.ringStepNm}` : '',
+    zones,
+  ].join('|');
 }
 
 /** Hostile threat rings, capped for performance (nearest the centre first). */
