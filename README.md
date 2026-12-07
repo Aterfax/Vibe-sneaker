@@ -110,7 +110,13 @@ endpoint from operator configuration (`config/servers.json`, or
 - blocking of private, loopback, link-local and other restricted addresses,
   including DNS answers, with the connection pinned to the validated address,
 - per-IP and global concurrent stream caps, plus a per-IP attempt rate limit,
-- Tacview banner verification before any data is relayed.
+- Tacview banner verification before any data is relayed,
+- **one shared upstream connection per configured server**, fanned out to
+  every viewer. Late joiners first receive a merged ACMI state snapshot
+  (reference coordinates, frame time, latest attributes per object), then
+  live updates. A viewer who cannot keep up is disconnected rather than
+  buffering without bound or stalling the shared feed, and the upstream
+  closes shortly after the last viewer leaves.
 
 Endpoint addresses, whitelist patterns and passwords are **not** sent to
 browsers. If a roster entry needs a password, put it in a git-ignored
@@ -126,7 +132,10 @@ client address; leave it unset otherwise, as the header is spoofable by
 direct clients.
 
 Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
-`MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30).
+`MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30),
+`UPSTREAM_IDLE_GRACE_MS` (10000; how long a shared upstream is held after
+the last viewer leaves, so refreshes reuse it), and
+`MAX_SUBSCRIBER_BUFFER_BYTES` (4194304; slow-viewer disconnect threshold).
 
 ## Layout
 

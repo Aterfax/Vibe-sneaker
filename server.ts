@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  AcmiSnapshot,
   AttemptRateLimiter,
   getClientIp,
   isHostAndPortWhitelisted,
@@ -44,6 +45,19 @@ const DEFAULT_ALLOWED_PORTS = [42674, 42675, 42676, 42677, 42678, 42679, 42680];
 const CONNECT_TIMEOUT_MS = 7000;
 const HANDSHAKE_VERIFY_TIMEOUT_MS = 6000;
 const MAX_BANNER_BYTES = 8192;
+// Shared upstream fan-out: one Tacview socket per configured server, shared
+// by every viewer. After the last viewer leaves, the upstream is held for a
+// short grace period so refreshes/reconnects reuse it instead of churning
+// the upstream server.
+const UPSTREAM_IDLE_GRACE_MS = parseBoundedInt(process.env.UPSTREAM_IDLE_GRACE_MS, 10000, 0, 300000);
+// A viewer who cannot keep up is disconnected rather than buffering without
+// bound or pausing the shared upstream for everyone else.
+const MAX_SUBSCRIBER_BUFFER_BYTES = parseBoundedInt(
+  process.env.MAX_SUBSCRIBER_BUFFER_BYTES,
+  4 * 1024 * 1024,
+  16384,
+  64 * 1024 * 1024
+);
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, 'config', 'servers.json');
 
 interface OperatorConfig {
@@ -261,6 +275,259 @@ async function startServer(): Promise<void> {
   app.use(securityHeaders);
   app.use(express.json({ limit: '8kb' }));
 
+
+  // ---------------------------------------------------------------------------
+  // Shared upstream fan-out.
+  //
+  // Exactly one upstream Tacview socket exists per configured server, however
+  // many browsers are watching. Viewers subscribe to the hub; late joiners
+  // first receive a merged ACMI state snapshot (see AcmiSnapshot), then live
+  // chunks. The upstream closes when the last viewer leaves (after a short
+  // grace period), and any upstream failure ends every subscription so the
+  // next viewer triggers a fresh connection.
+  // ---------------------------------------------------------------------------
+  interface Subscriber {
+    res: Response;
+    clientIp: string;
+    clientKey: string;
+    hub: UpstreamHub;
+    headersSent: boolean;
+    cleanedUp: boolean;
+    keepaliveTimer: ReturnType<typeof setInterval> | null;
+    entry: ActiveStreamEntry;
+    cleanup: () => void;
+    writeRaw: (payload: string) => void;
+    sendHeaders: () => void;
+    fail: (status: number, publicError: string) => void;
+  }
+
+  interface UpstreamHub {
+    serverId: string;
+    name: string;
+    host: string;
+    port: number;
+    password: string;
+    subscribers: Set<Subscriber>;
+    socket: net.Socket | null;
+    decoder: StringDecoder;
+    snapshot: AcmiSnapshot;
+    verified: boolean;
+    initialBuffer: string;
+    closed: boolean;
+    connectTimer: ReturnType<typeof setTimeout> | null;
+    handshakeTimer: ReturnType<typeof setTimeout> | null;
+    idleTimer: ReturnType<typeof setTimeout> | null;
+  }
+
+  const upstreamHubs = new Map<string, UpstreamHub>();
+
+  const closeHub = (
+    hub: UpstreamHub,
+    failure?: { status: number; publicError: string; logDetail?: string }
+  ): void => {
+    if (hub.closed) return;
+    hub.closed = true;
+    if (hub.connectTimer) clearTimeout(hub.connectTimer);
+    if (hub.handshakeTimer) clearTimeout(hub.handshakeTimer);
+    if (hub.idleTimer) clearTimeout(hub.idleTimer);
+    if (upstreamHubs.get(hub.serverId) === hub) upstreamHubs.delete(hub.serverId);
+    hub.socket?.destroy();
+    hub.socket = null;
+    if (failure?.logDetail) console.warn(`Tacview relay: ${failure.logDetail}`);
+    for (const sub of [...hub.subscribers]) {
+      if (failure) sub.fail(failure.status, failure.publicError);
+      else sub.cleanup();
+    }
+  };
+
+  const scheduleIdleClose = (hub: UpstreamHub): void => {
+    if (hub.closed || hub.subscribers.size > 0) return;
+    if (UPSTREAM_IDLE_GRACE_MS === 0) {
+      closeHub(hub);
+      return;
+    }
+    if (hub.idleTimer) clearTimeout(hub.idleTimer);
+    hub.idleTimer = setTimeout(() => closeHub(hub), UPSTREAM_IDLE_GRACE_MS);
+    hub.idleTimer.unref?.();
+  };
+
+  const broadcastChunk = (hub: UpstreamHub, chunkText: string): void => {
+    if (!chunkText) return;
+    const payload = `event: acmi\ndata: ${JSON.stringify({ chunk: chunkText })}\n\n`;
+    for (const sub of [...hub.subscribers]) {
+      if (sub.headersSent) sub.writeRaw(payload);
+    }
+  };
+
+  const startUpstream = (hub: UpstreamHub, resolvedIp: string, resolvedFamily: number): void => {
+    const socket = net.createConnection({ host: resolvedIp, port: hub.port, family: resolvedFamily });
+    hub.socket = socket;
+
+    hub.connectTimer = setTimeout(() => {
+      if (!hub.verified) {
+        closeHub(hub, {
+          status: 504,
+          publicError: `Timed out connecting to "${hub.name}".`,
+          logDetail: `connect timeout to ${hub.host}:${hub.port}`,
+        });
+      }
+    }, CONNECT_TIMEOUT_MS);
+
+    socket.on('connect', () => {
+      if (hub.closed) {
+        socket.destroy();
+        return;
+      }
+      if (hub.connectTimer) clearTimeout(hub.connectTimer);
+      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nLinesman-GCI\n${hub.password}\0`;
+      socket.write(handshake);
+      hub.handshakeTimer = setTimeout(() => {
+        if (!hub.verified) {
+          closeHub(hub, {
+            status: 502,
+            publicError: `"${hub.name}" did not return a valid Tacview ACMI telemetry stream.`,
+            logDetail: `${hub.host}:${hub.port} sent no recognisable Tacview banner`,
+          });
+        }
+      }, HANDSHAKE_VERIFY_TIMEOUT_MS);
+    });
+
+    socket.on('data', (chunk: Buffer) => {
+      if (hub.closed) return;
+      // StringDecoder holds partial multi-byte sequences across TCP chunks.
+      const text = hub.decoder.write(chunk);
+      if (!hub.verified) {
+        hub.initialBuffer += text;
+        if (looksLikeTacviewBanner(hub.initialBuffer)) {
+          hub.verified = true;
+          if (hub.handshakeTimer) clearTimeout(hub.handshakeTimer);
+          try {
+            hub.snapshot.feed(hub.initialBuffer);
+          } catch (err) {
+            closeHub(hub, {
+              status: 502,
+              publicError: `"${hub.name}" sent an invalid telemetry stream.`,
+              logDetail: `snapshot rejected initial data from ${hub.host}:${hub.port}: ${err instanceof Error ? err.message : 'unknown error'}`,
+            });
+            return;
+          }
+          hub.initialBuffer = '';
+          // Every waiting viewer starts from the same merged snapshot;
+          // live chunks follow from the next upstream data event.
+          const snapshotChunk = hub.snapshot.render();
+          for (const sub of [...hub.subscribers]) {
+            if (!sub.headersSent) {
+              sub.sendHeaders();
+              sub.writeRaw(
+                `event: acmi\ndata: ${JSON.stringify({ chunk: snapshotChunk })}\n\n`
+              );
+            }
+          }
+        } else if (hub.initialBuffer.length > MAX_BANNER_BYTES) {
+          closeHub(hub, {
+            status: 502,
+            publicError: `"${hub.name}" returned an unrecognized protocol banner (expected Tacview ACMI).`,
+            logDetail: `${hub.host}:${hub.port} banner exceeded ${MAX_BANNER_BYTES} bytes without matching`,
+          });
+        }
+        return;
+      }
+
+      try {
+        hub.snapshot.feed(text);
+      } catch (err) {
+        closeHub(hub, {
+          status: 502,
+          publicError: `"${hub.name}" sent an invalid telemetry stream.`,
+          logDetail: `snapshot rejected data from ${hub.host}:${hub.port}: ${err instanceof Error ? err.message : 'unknown error'}`,
+        });
+        return;
+      }
+      broadcastChunk(hub, text);
+    });
+
+    socket.on('error', (err) => {
+      if (hub.closed) return;
+      closeHub(hub, {
+        status: 502,
+        publicError: hub.verified
+          ? 'Upstream telemetry connection failed.'
+          : `Connection to "${hub.name}" failed.`,
+        logDetail: `socket error for ${hub.host}:${hub.port}: ${err.message}`,
+      });
+    });
+
+    socket.on('close', () => {
+      if (hub.closed) return;
+      closeHub(hub, {
+        status: 502,
+        publicError: hub.verified
+          ? 'Upstream telemetry connection closed.'
+          : `"${hub.name}" closed the connection before streaming.`,
+        logDetail: `${hub.host}:${hub.port} closed ${hub.verified ? 'mid-stream' : 'before banner verification'}`,
+      });
+    });
+  };
+
+  // Resolve and validate the endpoint, then open the single upstream socket.
+  // Only the viewer who creates the hub triggers this; everyone else joins.
+  const resolveAndStartUpstream = async (
+    hub: UpstreamHub,
+    allowPrivate: boolean
+  ): Promise<void> => {
+    let resolvedIp: string;
+    let resolvedFamily: number;
+    try {
+      if (net.isIP(hub.host) !== 0) {
+        if (!allowPrivate && isPrivateOrRestrictedIp(hub.host)) {
+          closeHub(hub, {
+            status: 403,
+            publicError: 'Connections to private, loopback, or link-local addresses are blocked.',
+          });
+          return;
+        }
+        resolvedIp = hub.host;
+        resolvedFamily = net.isIP(hub.host);
+      } else {
+        const records = await dns.lookup(hub.host, { all: true });
+        if (records.length === 0) {
+          closeHub(hub, {
+            status: 502,
+            publicError: `Could not resolve "${hub.name}".`,
+            logDetail: `DNS returned no addresses for ${hub.host}`,
+          });
+          return;
+        }
+        if (!allowPrivate) {
+          for (const rec of records) {
+            if (isPrivateOrRestrictedIp(rec.address)) {
+              closeHub(hub, {
+                status: 403,
+                publicError: `Server "${hub.name}" resolved to a restricted internal/private address.`,
+                logDetail: `${hub.host} resolved to restricted address ${rec.address}`,
+              });
+              return;
+            }
+          }
+        }
+        // Connect to the validated address, not the hostname, so a second
+        // DNS answer cannot rebind the connection to a private target.
+        resolvedIp = records[0]!.address;
+        resolvedFamily = records[0]!.family;
+      }
+    } catch (err) {
+      closeHub(hub, {
+        status: 502,
+        publicError: `Could not resolve "${hub.name}".`,
+        logDetail: `DNS lookup for ${hub.host} failed: ${err instanceof Error ? err.message : 'unknown error'}`,
+      });
+      return;
+    }
+    // All viewers may have left (and the grace period expired) during DNS.
+    if (hub.closed) return;
+    startUpstream(hub, resolvedIp, resolvedFamily);
+  };
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
   });
@@ -279,19 +546,14 @@ async function startServer(): Promise<void> {
     });
   });
 
-  // Strict serverId-only stream relay: clients cannot pass arbitrary hosts, ports, or credentials
-  app.post('/api/tacview/stream', async (req: Request, res: Response) => {
+  // Strict serverId-only stream relay: clients cannot pass arbitrary hosts,
+  // ports, or credentials. Viewers of the same server share one upstream
+  // Tacview socket via fan-out (see UpstreamHub above).
+  app.post('/api/tacview/stream', (req: Request, res: Response) => {
     const clientIp = getClientIp(req.headers['x-forwarded-for'], req.socket.remoteAddress, TRUST_PROXY);
     const rawClientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
     const clientKey =
       rawClientId && /^[a-zA-Z0-9_-]{8,80}$/.test(rawClientId) ? `${clientIp}:${rawClientId}` : '';
-
-    let clientAborted = false;
-    const onEarlyAbort = () => {
-      clientAborted = true;
-    };
-    res.on('close', onEarlyAbort);
-    req.on('aborted', onEarlyAbort);
 
     const fail = (status: number, publicError: string, logDetail?: string): void => {
       if (logDetail) console.warn(`Tacview relay: ${logDetail}`);
@@ -306,10 +568,7 @@ async function startServer(): Promise<void> {
     }
 
     if (req.body?.host !== undefined || req.body?.port !== undefined || req.body?.password !== undefined) {
-      fail(
-        403,
-        'Arbitrary host/port connections are disabled. Select a preselected server.'
-      );
+      fail(403, 'Arbitrary host/port connections are disabled. Select a preselected server.');
       return;
     }
 
@@ -320,7 +579,7 @@ async function startServer(): Promise<void> {
     }
 
     const cfg = getOperatorConfig();
-    const targetServer = cfg.servers.find((s) => s.id === serverId);
+    const targetServer = cfg.servers.find((srv) => srv.id === serverId);
     if (!targetServer) {
       fail(403, 'That server is not registered in the operator configuration.');
       return;
@@ -354,262 +613,157 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    // Supersede any previous active stream from the same browser session before checking limits
+    if (res.destroyed || res.writableEnded) return;
+
+    // Supersede any previous active stream from the same browser session
+    // before checking limits, so a tab switching servers frees its slot.
     if (clientKey) {
       activeStreamByClientId.get(clientKey)?.cleanup();
     }
 
-    const checkStreamCaps = (): boolean => {
-      if ((activeStreamsByIp.get(clientIp) ?? 0) >= MAX_STREAMS_PER_IP) {
-        fail(429, 'Too many active telemetry streams from this client.');
-        return false;
-      }
-      if (activeStreamsTotal >= MAX_STREAMS_TOTAL) {
-        fail(503, 'The relay is at capacity. Try again shortly.');
-        return false;
-      }
-      return true;
-    };
-
-    if (!checkStreamCaps()) return;
-
-    const allowPrivate = cfg.whitelist.allowPrivate;
-
-    let resolvedIp: string;
-    let resolvedFamily: number;
-    try {
-      if (net.isIP(host) !== 0) {
-        if (!allowPrivate && isPrivateOrRestrictedIp(host)) {
-          fail(403, 'Connections to private, loopback, or link-local addresses are blocked.');
-          return;
-        }
-        resolvedIp = host;
-        resolvedFamily = net.isIP(host);
-      } else {
-        const records = await dns.lookup(host, { all: true });
-        if (records.length === 0) {
-          fail(502, `Could not resolve "${targetServer.name}".`, `DNS returned no addresses for ${host}`);
-          return;
-        }
-        if (!allowPrivate) {
-          for (const rec of records) {
-            if (isPrivateOrRestrictedIp(rec.address)) {
-              fail(
-                403,
-                `Server "${targetServer.name}" resolved to a restricted internal/private address.`,
-                `${host} resolved to restricted address ${rec.address}`
-              );
-              return;
-            }
-          }
-        }
-        // Connect to the validated address, not the hostname, so a second
-        // DNS answer cannot rebind the connection to a private target.
-        resolvedIp = records[0]!.address;
-        resolvedFamily = records[0]!.family;
-      }
-    } catch (err) {
-      if (!clientAborted && !res.writableEnded) {
-        fail(
-          502,
-          `Could not resolve "${targetServer.name}".`,
-          `DNS lookup for ${host} failed: ${err instanceof Error ? err.message : 'unknown error'}`
-        );
-      }
+    if ((activeStreamsByIp.get(clientIp) ?? 0) >= MAX_STREAMS_PER_IP) {
+      fail(429, 'Too many active telemetry streams from this client.');
+      return;
+    }
+    if (activeStreamsTotal >= MAX_STREAMS_TOTAL) {
+      fail(503, 'The relay is at capacity. Try again shortly.');
       return;
     }
 
-    if (clientAborted || res.destroyed || res.writableEnded) {
-      return;
+    // Join the existing hub for this server, or create it. This block is
+    // synchronous, so concurrent viewers cannot race into two upstreams.
+    let hub = upstreamHubs.get(serverId);
+    const isNewHub = hub === undefined;
+    if (!hub) {
+      hub = {
+        serverId,
+        name: targetServer.name,
+        host,
+        port,
+        password: safePassword,
+        subscribers: new Set<Subscriber>(),
+        socket: null,
+        decoder: new StringDecoder('utf8'),
+        snapshot: new AcmiSnapshot(),
+        verified: false,
+        initialBuffer: '',
+        closed: false,
+        connectTimer: null,
+        handshakeTimer: null,
+        idleTimer: null,
+      };
+      upstreamHubs.set(serverId, hub);
+    } else if (hub.host !== host || hub.port !== port) {
+      // Operator reconfigured the endpoint mid-flight: keep the single
+      // existing upstream until it drains, rather than opening a second.
+      console.warn(
+        `Tacview relay: "${targetServer.name}" endpoint changed while upstream is active; new endpoint applies after current viewers leave.`
+      );
+    }
+    if (hub.idleTimer) {
+      clearTimeout(hub.idleTimer);
+      hub.idleTimer = null;
     }
 
-    // Acquire stream slots (re-check after async DNS in case concurrent requests arrived)
-    if (clientKey) {
-      activeStreamByClientId.get(clientKey)?.cleanup();
-    }
-    if (!checkStreamCaps()) return;
     activeStreamsByIp.set(clientIp, (activeStreamsByIp.get(clientIp) ?? 0) + 1);
     activeStreamsTotal += 1;
 
-    let headersSent = false;
-    let verifiedTacview = false;
-    let initialBuffer = '';
-    let cleanedUp = false;
-    let awaitingDrain = false;
-    const decoder = new StringDecoder('utf8');
-
-    const socket = net.createConnection({
-      host: resolvedIp,
-      port,
-      family: resolvedFamily,
-    });
-
-    let connectTimer: ReturnType<typeof setTimeout> | null = null;
-    let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
-    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-
-    const entry: ActiveStreamEntry = {
+    const subscriber: Subscriber = {
+      res,
+      clientIp,
+      clientKey,
+      hub,
+      headersSent: false,
+      cleanedUp: false,
+      keepaliveTimer: null,
+      entry: { cleanup: () => subscriber.cleanup() },
       cleanup: () => {
-        if (cleanedUp) return;
-        cleanedUp = true;
-        if (connectTimer) clearTimeout(connectTimer);
-        if (handshakeTimer) clearTimeout(handshakeTimer);
-        if (keepaliveTimer) clearInterval(keepaliveTimer);
-        socket.destroy();
+        if (subscriber.cleanedUp) return;
+        subscriber.cleanedUp = true;
+        if (subscriber.keepaliveTimer) clearInterval(subscriber.keepaliveTimer);
 
         const cur = activeStreamsByIp.get(clientIp) ?? 1;
         if (cur <= 1) activeStreamsByIp.delete(clientIp);
         else activeStreamsByIp.set(clientIp, cur - 1);
         activeStreamsTotal = Math.max(0, activeStreamsTotal - 1);
-        activeStreamEntries.delete(entry);
-
-        if (clientKey && activeStreamByClientId.get(clientKey) === entry) {
+        activeStreamEntries.delete(subscriber.entry);
+        if (clientKey && activeStreamByClientId.get(clientKey) === subscriber.entry) {
           activeStreamByClientId.delete(clientKey);
         }
 
+        hub.subscribers.delete(subscriber);
+        scheduleIdleClose(hub);
+
         if (!res.writableEnded && !res.destroyed) {
-          if (!headersSent) {
-            headersSent = true;
+          if (!subscriber.headersSent) {
+            subscriber.headersSent = true;
             res.status(499).end();
           } else {
             res.end();
           }
         }
       },
+      writeRaw: (payload: string) => {
+        if (subscriber.cleanedUp) return;
+        if (res.writableEnded || res.destroyed) {
+          subscriber.cleanup();
+          return;
+        }
+        res.write(payload);
+        // Slow-consumer eviction: never let one stalled viewer buffer
+        // without bound, and never pause the shared upstream for them.
+        if (res.writableLength > MAX_SUBSCRIBER_BUFFER_BYTES) {
+          console.warn('Tacview relay: disconnecting slow telemetry consumer.');
+          subscriber.cleanup();
+        }
+      },
+      sendHeaders: () => {
+        if (subscriber.headersSent || subscriber.cleanedUp) return;
+        subscriber.headersSent = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
+        subscriber.keepaliveTimer = setInterval(() => {
+          subscriber.writeRaw(': keepalive\n\n');
+        }, 20000);
+        subscriber.keepaliveTimer.unref?.();
+      },
+      fail: (status: number, publicError: string) => {
+        if (!subscriber.cleanedUp && !res.writableEnded && !res.destroyed) {
+          if (!subscriber.headersSent) {
+            subscriber.headersSent = true;
+            res.status(status).json({ error: publicError });
+          } else {
+            res.write(
+              `event: error\ndata: ${JSON.stringify({ error: publicError })}\n\n`
+            );
+          }
+        }
+        subscriber.cleanup();
+      },
     };
-    activeStreamEntries.add(entry);
 
-    if (clientKey) {
-      activeStreamByClientId.set(clientKey, entry);
+    hub.subscribers.add(subscriber);
+    activeStreamEntries.add(subscriber.entry);
+    if (clientKey) activeStreamByClientId.set(clientKey, subscriber.entry);
+    res.on('close', subscriber.cleanup);
+    req.on('aborted', subscriber.cleanup);
+
+    if (hub.verified) {
+      // Late joiner: merged snapshot first, then live chunks. Synchronous,
+      // so no upstream chunk can interleave between snapshot and subscribe.
+      subscriber.sendHeaders();
+      subscriber.writeRaw(
+        `event: acmi\ndata: ${JSON.stringify({ chunk: hub.snapshot.render() })}\n\n`
+      );
+    } else if (isNewHub) {
+      void resolveAndStartUpstream(hub, cfg.whitelist.allowPrivate);
     }
-
-    res.off('close', onEarlyAbort);
-    req.off('aborted', onEarlyAbort);
-    res.on('close', entry.cleanup);
-    req.on('aborted', entry.cleanup);
-
-    // Respect downstream backpressure: pause the upstream socket while the
-    // HTTP response buffer is full instead of buffering without bound.
-    const writeToClient = (payload: string): void => {
-      if (res.writableEnded || res.destroyed) {
-        entry.cleanup();
-        return;
-      }
-      if (!res.write(payload) && !awaitingDrain) {
-        awaitingDrain = true;
-        socket.pause();
-        res.once('drain', () => {
-          awaitingDrain = false;
-          if (!cleanedUp) socket.resume();
-        });
-      }
-    };
-
-    const failStream = (status: number, publicError: string, logDetail?: string): void => {
-      if (logDetail) console.warn(`Tacview relay: ${logDetail}`);
-      if (!headersSent && !res.writableEnded && !res.destroyed) {
-        headersSent = true;
-        res.status(status).json({ error: publicError });
-      }
-      entry.cleanup();
-    };
-
-    connectTimer = setTimeout(() => {
-      if (!verifiedTacview && !cleanedUp) {
-        failStream(
-          504,
-          `Timed out connecting to "${targetServer.name}".`,
-          `connect timeout to ${host}:${port}`
-        );
-      }
-    }, CONNECT_TIMEOUT_MS);
-
-    socket.on('connect', () => {
-      if (cleanedUp) {
-        socket.destroy();
-        return;
-      }
-      if (connectTimer) clearTimeout(connectTimer);
-      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nLinesman-GCI\n${safePassword}\0`;
-      socket.write(handshake);
-
-      handshakeTimer = setTimeout(() => {
-        if (!verifiedTacview && !cleanedUp) {
-          failStream(
-            502,
-            `"${targetServer.name}" did not return a valid Tacview ACMI telemetry stream.`,
-            `${host}:${port} sent no recognisable Tacview banner`
-          );
-        }
-      }, HANDSHAKE_VERIFY_TIMEOUT_MS);
-    });
-
-    socket.on('data', (chunk: Buffer) => {
-      if (cleanedUp) return;
-      // StringDecoder holds partial multi-byte sequences across TCP chunks.
-      const text = decoder.write(chunk);
-      if (!verifiedTacview) {
-        initialBuffer += text;
-        if (looksLikeTacviewBanner(initialBuffer)) {
-          verifiedTacview = true;
-          if (handshakeTimer) clearTimeout(handshakeTimer);
-          headersSent = true;
-          res.status(200);
-          res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-          res.setHeader('Cache-Control', 'no-cache, no-transform');
-          res.setHeader('Connection', 'keep-alive');
-          res.setHeader('X-Accel-Buffering', 'no');
-          res.flushHeaders();
-          writeToClient(`event: acmi\ndata: ${JSON.stringify({ chunk: initialBuffer })}\n\n`);
-          initialBuffer = '';
-          keepaliveTimer = setInterval(() => {
-            if (!awaitingDrain) writeToClient(': keepalive\n\n');
-          }, 20000);
-        } else if (initialBuffer.length > MAX_BANNER_BYTES) {
-          failStream(
-            502,
-            `"${targetServer.name}" returned an unrecognized protocol banner (expected Tacview ACMI).`,
-            `${host}:${port} banner exceeded ${MAX_BANNER_BYTES} bytes without matching`
-          );
-        }
-        return;
-      }
-
-      if (text) {
-        writeToClient(`event: acmi\ndata: ${JSON.stringify({ chunk: text })}\n\n`);
-      }
-    });
-
-    socket.on('error', (err) => {
-      if (cleanedUp) return;
-      if (!headersSent && !res.writableEnded) {
-        failStream(
-          502,
-          `Connection to "${targetServer.name}" failed.`,
-          `socket error for ${host}:${port}: ${err.message}`
-        );
-      } else {
-        if (!res.writableEnded && !res.destroyed) {
-          writeToClient(
-            `event: error\ndata: ${JSON.stringify({ error: 'Upstream telemetry connection failed.' })}\n\n`
-          );
-        }
-        entry.cleanup();
-      }
-    });
-
-    socket.on('close', () => {
-      if (cleanedUp) return;
-      if (!headersSent && !res.writableEnded) {
-        failStream(
-          502,
-          `"${targetServer.name}" closed the connection before streaming.`,
-          `${host}:${port} closed before banner verification`
-        );
-      } else {
-        entry.cleanup();
-      }
-    });
+    // Otherwise the hub is still connecting; startUpstream sends headers
+    // plus snapshot to every waiting subscriber once verified.
   });
 
   const httpServer = http.createServer(app);
@@ -639,6 +793,7 @@ async function startServer(): Promise<void> {
 
   const shutdown = (signal: string): void => {
     console.log(`Received ${signal}; closing Linesman GCI server.`);
+    for (const hub of [...upstreamHubs.values()]) closeHub(hub);
     for (const entry of [...activeStreamEntries]) entry.cleanup();
     httpServer.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
