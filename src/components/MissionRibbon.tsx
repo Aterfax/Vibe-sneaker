@@ -98,7 +98,7 @@ export const MissionRibbon: React.FC<MissionRibbonProps> = ({
       {/* Left: Target Server Selector / ACMI Source + Playback */}
       <div className="flex items-center gap-2.5 flex-wrap">
         {acmiMission ? (
-          <div className="flex items-center gap-2 pr-2 border-r border-slate-300 dark:border-slate-700">
+          <div data-tour="feed" className="flex items-center gap-2 pr-2 border-r border-slate-300 dark:border-slate-700">
             <span className="font-semibold text-amber-600 dark:text-amber-400 truncate max-w-[200px]">
               ACMI: {acmiMission.title}
             </span>
@@ -112,7 +112,7 @@ export const MissionRibbon: React.FC<MissionRibbonProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 pr-2.5 border-r border-slate-300 dark:border-slate-700">
+          <div data-tour="feed" className="flex items-center gap-1.5 pr-2.5 border-r border-slate-300 dark:border-slate-700">
             <label htmlFor="target-server-select" className="sr-only">
               Target Server
             </label>
@@ -218,7 +218,7 @@ export const MissionRibbon: React.FC<MissionRibbonProps> = ({
 
       {/* Center: Zulu / Local / Mission clocks & Hack Timers */}
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-3 font-mono tabular-nums text-slate-800 dark:text-slate-200 pr-3 border-r border-slate-300 dark:border-slate-700">
+        <div data-tour="clocks" className="flex items-center gap-3 font-mono tabular-nums text-slate-800 dark:text-slate-200 pr-3 border-r border-slate-300 dark:border-slate-700">
           <Clock className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
           <span className="flex items-center gap-1.5" title="Real UTC (Zulu) time">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">ZULU</span>

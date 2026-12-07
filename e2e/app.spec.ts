@@ -197,7 +197,9 @@ test.describe('Linesman GCI end to end', () => {
     await expect(hornetRow.getByText('@cap')).toBeVisible();
 
     // @tag search on the scope finds bulk-tagged and type-tagged tracks.
+    // The left panel remembers its Layers tab across view switches.
     await page.getByRole('button', { name: 'Radar Scope' }).click();
+    await page.getByRole('button', { name: /Contacts/ }).click();
     await page.getByPlaceholder(/Filter unit/).fill('@cap');
     await expect(page.getByText(/Viper 1-1/).first()).toBeVisible();
     await expect(page.getByText(/Viper 1-2/).first()).toBeVisible();
@@ -385,6 +387,57 @@ test.describe('Linesman GCI end to end', () => {
 
     await page.keyboard.press('Escape');
     await expect(inspectorButton).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  test('interface tour walks the views and restores the starting view', async ({ page }) => {
+    await gotoLocalSim(page);
+    // Start from the roster so view restoration is observable.
+    await page.getByRole('button', { name: 'Airspace Roster' }).click();
+    await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
+
+    const tourButton = page.getByRole('button', { name: 'Start interface tour' });
+    await tourButton.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Welcome to Linesman GCI' })).toBeVisible();
+    await expect(dialog.getByText('1 / 13')).toBeVisible();
+
+    // Step through to Layers: the tour switches view and panel tab itself.
+    for (let i = 0; i < 6; i++) {
+      await dialog.getByRole('button', { name: /Next/ }).click();
+    }
+    await expect(page.getByRole('heading', { name: 'Layers, zones and profiles' })).toBeVisible();
+    await expect(page.getByText('Base Map Layer')).toBeVisible();
+
+    // Back returns to Contacts; arrow keys work too.
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();
+
+    // Walk the rest: inspector, roster and threat views are shown in turn.
+    for (let i = 0; i < 4; i++) {
+      await dialog.getByRole('button', { name: /Next/ }).click();
+    }
+    await expect(page.getByRole('heading', { name: 'Threat Matrix', exact: true })).toBeVisible();
+    await expect(page.getByText('REDFOR Unit Proximity Matrix')).toBeVisible();
+
+    for (let i = 0; i < 3; i++) {
+      await dialog.getByRole('button', { name: /Next/ }).click();
+    }
+    await expect(page.getByRole('heading', { name: 'You are set' })).toBeVisible();
+    await dialog.getByRole('button', { name: /Finish/ }).click();
+    await expect(dialog).toBeHidden();
+
+    // The view the tour was opened from is restored, focus back on Tour.
+    await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
+    await expect(tourButton).toBeFocused();
+
+    // Reopening and pressing Escape closes without changing the view.
+    await tourButton.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Welcome to Linesman GCI' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
   });
 });
 

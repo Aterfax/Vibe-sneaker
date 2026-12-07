@@ -164,7 +164,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   const maxChartAlt = 45000;
 
   return (
-    <aside className="flex w-72 xl:w-[340px] max-w-[85vw] h-full flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-y-auto">
+    <aside data-tour="inspector" className="flex w-72 xl:w-[340px] max-w-[85vw] h-full flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-y-auto">
       {/* Bulk tagging for a multi-selection */}
       {selectedCount > 1 && (
         <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 bg-cyan-50/60 dark:bg-cyan-950/20">

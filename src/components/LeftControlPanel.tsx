@@ -26,7 +26,11 @@ import { MAP_LAYERS } from '../utils/mapLayers';
 import { ProfileManager } from './ProfileManager';
 import { effectiveTags, matchesTagSearch, tagSearchQuery } from '../utils/profiles';
 
+export type LeftPanelTab = 'TRACKS' | 'LAYERS';
+
 interface LeftControlPanelProps {
+  activeTab: LeftPanelTab;
+  onActiveTabChange: (tab: LeftPanelTab) => void;
   tracks: RadarTrack[];
   selectedTrackId: string | null;
   selectedTrackIds: ReadonlySet<string>;
@@ -54,6 +58,8 @@ interface LeftControlPanelProps {
 }
 
 export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
+  activeTab,
+  onActiveTabChange,
   tracks,
   selectedTrackId,
   selectedTrackIds,
@@ -82,7 +88,6 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   const [search, setSearch] = useState('');
   const [coalitionFilter, setCoalitionFilter] = useState<Coalition | 'ALL'>('ALL');
   const [domainFilter, setDomainFilter] = useState<TrackDomain | 'ALL'>('ALL');
-  const [activeTab, setActiveTab] = useState<'TRACKS' | 'LAYERS'>('TRACKS');
 
   const filteredTracks = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -119,12 +124,12 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   }, [tracks]);
 
   return (
-    <aside className="flex w-64 lg:w-72 max-w-[85vw] h-full flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-hidden">
+    <aside data-tour="left-panel" className="flex w-64 lg:w-72 max-w-[85vw] h-full flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-hidden">
       {/* Segmented Panel Tab */}
       <div className="p-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1">
         <button
           type="button"
-          onClick={() => setActiveTab('TRACKS')}
+          onClick={() => onActiveTabChange('TRACKS')}
           className={`flex-1 py-1.5 px-3 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
             activeTab === 'TRACKS'
               ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-cyan-300'
@@ -135,7 +140,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('LAYERS')}
+          onClick={() => onActiveTabChange('LAYERS')}
           className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 px-3 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
             activeTab === 'LAYERS'
               ? 'bg-slate-900 text-white dark:bg-slate-800 dark:text-cyan-300'

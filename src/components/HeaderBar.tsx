@@ -1,5 +1,5 @@
 import React from 'react';
-import { NotebookPen, Radio } from 'lucide-react';
+import { GraduationCap, NotebookPen, Radio } from 'lucide-react';
 
 export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS';
 
@@ -10,6 +10,7 @@ interface HeaderBarProps {
   onOpenPictureCall: () => void;
   scratchPadOpen: boolean;
   onToggleScratchPad: () => void;
+  onOpenTour: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -19,6 +20,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onOpenPictureCall,
   scratchPadOpen,
   onToggleScratchPad,
+  onOpenTour,
 }) => {
   return (
     <header className="h-13 px-5 flex items-center justify-between gap-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0">
@@ -68,6 +70,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </button>
         <button
           type="button"
+          data-tour="import"
           onClick={onOpenImport}
           className="py-1 border-b-2 border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
         >
@@ -76,7 +79,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </nav>
 
       {/* Zone 3: 1 primary action */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div data-tour="header-actions" className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-tour="tour-button"
+          onClick={onOpenTour}
+          aria-label="Start interface tour"
+          title="Start interface tour"
+          className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+        >
+          <GraduationCap className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Tour</span>
+        </button>
         <button
           type="button"
           onClick={onToggleScratchPad}

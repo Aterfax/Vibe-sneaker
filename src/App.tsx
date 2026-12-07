@@ -2,7 +2,8 @@ import { SetStateAction, useCallback, useEffect, useMemo, useRef, useState } fro
 import { AcmiImportModal } from './components/AcmiImportModal';
 import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
-import { LeftControlPanel } from './components/LeftControlPanel';
+import { GuidedTour, TourStepId } from './components/GuidedTour';
+import { LeftControlPanel, LeftPanelTab } from './components/LeftControlPanel';
 import { MissionRibbon } from './components/MissionRibbon';
 import { PictureModal } from './components/PictureModal';
 import { NewWatchZoneSpec, RadarCanvas, ScopeToolMode } from './components/RadarCanvas';
@@ -444,6 +445,68 @@ export default function App() {
   const [scratchPadOpen, setScratchPadOpen] = useState<boolean>(false);
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
   const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
+  const [leftTab, setLeftTab] = useState<LeftPanelTab>('TRACKS');
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
+  // Interface state to restore when the tour ends, wherever it was opened.
+  const tourReturnRef = useRef<{
+    view: ActiveWorkspaceView;
+    mobilePanel: 'left' | 'right' | null;
+    leftTab: LeftPanelTab;
+  } | null>(null);
+
+  const handleOpenTour = useCallback(() => {
+    tourReturnRef.current = { view: activeView, mobilePanel, leftTab };
+    setPictureOpen(false);
+    setImportOpen(false);
+    setServerManagerOpen(false);
+    setScratchPadOpen(false);
+    setTourOpen(true);
+  }, [activeView, mobilePanel, leftTab]);
+
+  const handleCloseTour = useCallback(() => {
+    setTourOpen(false);
+    const restore = tourReturnRef.current;
+    tourReturnRef.current = null;
+    if (restore) {
+      setActiveView(restore.view);
+      setMobilePanel(restore.mobilePanel);
+      setLeftTab(restore.leftTab);
+    }
+  }, []);
+
+  // Bring the element each tour step describes into view: switch workspace
+  // view or panel tab, and open the overlay drawer on small screens.
+  const prepareTourStep = useCallback((stepId: TourStepId) => {
+    switch (stepId) {
+      case 'roster':
+        setActiveView('ROSTER');
+        setMobilePanel(null);
+        break;
+      case 'threats':
+        setActiveView('THREATS');
+        setMobilePanel(null);
+        break;
+      case 'contacts':
+        setActiveView('SCOPE');
+        setLeftTab('TRACKS');
+        setMobilePanel(window.innerWidth < 768 ? 'left' : null);
+        break;
+      case 'layers':
+        setActiveView('SCOPE');
+        setLeftTab('LAYERS');
+        setMobilePanel(window.innerWidth < 768 ? 'left' : null);
+        break;
+      case 'inspector':
+        setActiveView('SCOPE');
+        setMobilePanel(window.innerWidth < 1024 ? 'right' : null);
+        break;
+      default:
+        setActiveView('SCOPE');
+        setLeftTab('TRACKS');
+        setMobilePanel(null);
+        break;
+    }
+  }, []);
 
   useEffect(() => {
     if (!mobilePanel) return;
@@ -1144,6 +1207,7 @@ export default function App() {
         onOpenPictureCall={() => setPictureOpen(true)}
         scratchPadOpen={scratchPadOpen}
         onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
+        onOpenTour={handleOpenTour}
       />
       <ScratchPad open={scratchPadOpen} onClose={() => setScratchPadOpen(false)} />
 
@@ -1295,6 +1359,8 @@ export default function App() {
             }
           >
           <LeftControlPanel
+            activeTab={leftTab}
+            onActiveTabChange={setLeftTab}
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
             selectedTrackIds={selectedTrackIds}
@@ -1509,6 +1575,8 @@ export default function App() {
         relayPolicy={relayPolicy}
         onSelectServer={handleSelectServer}
       />
+
+      <GuidedTour open={tourOpen} onClose={handleCloseTour} onPrepareStep={prepareTourStep} />
     </div>
   );
 }

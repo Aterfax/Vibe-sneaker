@@ -73,7 +73,7 @@ export const ThreatMatrixView: React.FC<ThreatMatrixViewProps> = ({
   }, [hostileTracks, blueAssets, magneticVarDeg]);
 
   return (
-    <div className="flex-1 overflow-auto p-6 bg-slate-50 dark:bg-[#070B11]">
+    <div data-tour="threats" className="flex-1 overflow-auto p-6 bg-slate-50 dark:bg-[#070B11]">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>

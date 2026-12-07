@@ -21,6 +21,10 @@ warning/threat rings (search contacts with `@tag`). It is fed by:
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
   up to 256 MB — parsed locally in a background worker with progress.
 
+New to the interface? The **Tour** button at the top right runs a guided
+walkthrough of the scope, panels, roster, threat matrix and operator tools,
+highlighting each control in place.
+
 ## Screenshots
 
 Radar scope with BRAA vectoring, watch bubbles and the contact inspector
