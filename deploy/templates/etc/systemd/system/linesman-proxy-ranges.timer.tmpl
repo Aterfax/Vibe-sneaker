@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly trusted proxy range refresh (Linesman GCI stack)
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

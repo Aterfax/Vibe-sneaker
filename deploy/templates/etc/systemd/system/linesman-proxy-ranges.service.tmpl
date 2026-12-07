@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh trusted proxy ranges (Linesman GCI stack)
+After=traefik.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/linesman-proxy-ranges

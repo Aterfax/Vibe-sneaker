@@ -1,0 +1,32 @@
+[Unit]
+Description=CrowdSec (Linesman GCI stack)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=docker.io/crowdsecurity/crowdsec:@CROWDSEC_IMAGE_TAG@
+ContainerName=linesman-crowdsec
+Network=edge.network
+IP=172.30.0.11
+EnvironmentFile=/etc/crowdsec/crowdsec.env
+Environment="COLLECTIONS=crowdsecurity/traefik crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules"
+Volume=crowdsec-config.volume:/etc/crowdsec
+Volume=crowdsec-data.volume:/var/lib/crowdsec/data
+Volume=/etc/crowdsec/acquis.d:/etc/crowdsec/acquis.d:ro,Z
+Volume=/var/log/traefik:/var/log/traefik:ro,z
+PodmanArgs=--memory=384m --memory-swap=384m --pids-limit=512 --tmpfs /tmp
+HealthCmd=cscli lapi status
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=30s
+DropCapability=ALL
+NoNewPrivileges=true
+AutoUpdate=@AUTO_UPDATE@
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

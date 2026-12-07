@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# linesman-plugin-update: bump the Traefik CrowdSec bouncer plugin to
+# the latest upstream release, re-render, restart Traefik and
+# health-check; roll back on failure. Traefik pins plugin versions,
+# so this cannot ride along with container auto-update.
+set -euo pipefail
+
+ROOT="${LINESMAN_ROOT:-}"
+DEPLOY_ENV="$ROOT/etc/linesman-gci/deploy.env"
+
+# shellcheck disable=SC1090
+. "$DEPLOY_ENV"
+
+latest="$(curl -fsSL --max-time 30 \
+  https://api.github.com/repos/maxlerebourg/crowdsec-bouncer-traefik-plugin/releases/latest |
+  grep -o '"tag_name": *"[^"]*"' | head -n1 | cut -d'"' -f4)"
+
+case "$latest" in
+  v[0-9]*.[0-9]*.[0-9]*) ;;
+  *)
+    echo "linesman-plugin-update: unexpected release tag: $latest" >&2
+    exit 1
+    ;;
+esac
+
+if [ "$latest" = "$PLUGIN_VERSION" ]; then
+  exit 0
+fi
+
+cp "$DEPLOY_ENV" "$DEPLOY_ENV.bak"
+sed -i "s/^PLUGIN_VERSION=.*/PLUGIN_VERSION=$latest/" "$DEPLOY_ENV"
+
+rollback() {
+  echo "linesman-plugin-update: rolling back to $PLUGIN_VERSION" >&2
+  mv "$DEPLOY_ENV.bak" "$DEPLOY_ENV"
+  "$ROOT/usr/local/sbin/linesman-render" || true
+  systemctl restart traefik.service || true
+}
+
+if ! "$ROOT/usr/local/sbin/linesman-render" ||
+  ! systemctl restart traefik.service; then
+  rollback
+  exit 1
+fi
+
+# Health-check through Traefik itself (SNI + Host via --resolve).
+for _ in 1 2 3 4 5 6; do
+  if curl -fsS --max-time 5 --resolve "$DOMAIN:443:127.0.0.1" \
+    "https://$DOMAIN/api/health" >/dev/null 2>&1; then
+    rm -f "$DEPLOY_ENV.bak"
+    echo "linesman-plugin-update: $PLUGIN_VERSION -> $latest OK"
+    exit 0
+  fi
+  sleep 5
+done
+
+rollback
+exit 1

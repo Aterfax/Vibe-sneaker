@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# linesman-render: re-render Traefik config from installed templates
+# using /etc/linesman-gci/deploy.env. Used by the maintenance timers;
+# the installer has its own copy of this logic. No secrets are read.
+set -euo pipefail
+
+ROOT="${LINESMAN_ROOT:-}"
+DEPLOY_ENV="$ROOT/etc/linesman-gci/deploy.env"
+TEMPLATES="$ROOT/usr/local/share/linesman-deploy/templates"
+RANGES_FILE="$ROOT/etc/linesman-gci/trusted-proxy-ranges.txt"
+
+# shellcheck disable=SC1090
+. "$DEPLOY_ENV"
+
+ranges_available() {
+  [ "${PROXY:-direct}" = "external" ] && [ -s "$RANGES_FILE" ]
+}
+
+trusted_ranges_list() {
+  # $1 = indent for list items
+  while IFS= read -r cidr; do
+    case "$cidr" in '' | '#'*) continue ;; esac
+    printf '%s- "%s"\n' "$1" "$cidr"
+  done <"$RANGES_FILE"
+}
+
+trusted_block() {
+  # $1 = indent for the forwardedHeaders key
+  ranges_available || return 0
+  printf '%sforwardedHeaders:\n' "$1"
+  printf '%s  trustedIPs:\n' "$1"
+  trusted_ranges_list "$1    "
+}
+
+bouncer_trusted_block() {
+  ranges_available || return 0
+  printf '          forwardedHeadersTrustedIPs:\n'
+  trusted_ranges_list '            '
+}
+
+render() {
+  # $1 template, $2 destination
+  local tmp
+  tmp="$(mktemp)"
+  DOMAIN="$DOMAIN" ACME_EMAIL="$ACME_EMAIL" PLUGIN_VERSION="$PLUGIN_VERSION" \
+    APPSEC_UNREACHABLE_BLOCK="$FAIL_CLOSED" \
+    ACME_CA_SERVER="$([ "${ACME_STAGING:-false}" = true ] && printf '      caServer: "https://acme-staging-v02.api.letsencrypt.org/directory"')" \
+    TRUSTED_IPS_WEB="$(trusted_block '    ')" \
+    TRUSTED_IPS_WEBSECURE="$(trusted_block '    ')" \
+    BOUNCER_CLIENT_IP="$([ -n "${CLIENT_IP_HEADER:-}" ] && printf '          forwardedHeadersCustomName: %s' "$CLIENT_IP_HEADER")" \
+    BOUNCER_TRUSTED_IPS="$(bouncer_trusted_block)" \
+    ACCESS_LOG_CLIENT_IP="$([ -n "${CLIENT_IP_HEADER:-}" ] && printf '        %s: keep' "$CLIENT_IP_HEADER")" \
+    awk '
+      function sub_all(line,   name, val) {
+        while (match(line, /@[A-Z_]+@/)) {
+          name = substr(line, RSTART + 1, RLENGTH - 2)
+          val = ENVIRON[name]
+          line = substr(line, 1, RSTART - 1) val substr(line, RSTART + RLENGTH)
+        }
+        return line
+      }
+      { print sub_all($0) }
+    ' "$1" >"$tmp"
+  if grep -q '@[A-Z_]*@' "$tmp"; then
+    echo "linesman-render: unrendered placeholder in $1" >&2
+    rm -f "$tmp"
+    return 1
+  fi
+  # Drop blank lines left by empty conditional blocks.
+  grep -v '^$' "$tmp" >"$2.tmp" || true
+  mv "$2.tmp" "$2"
+  rm -f "$tmp"
+}
+
+render "$TEMPLATES/etc/traefik/traefik.yml.tmpl" "$ROOT/etc/traefik/traefik.yml"
+render "$TEMPLATES/etc/traefik/dynamic/linesman.yml.tmpl" \
+  "$ROOT/etc/traefik/dynamic/linesman.yml"

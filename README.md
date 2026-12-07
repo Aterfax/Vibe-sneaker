@@ -172,6 +172,10 @@ docker run --rm -p 3000:3000 \
 
 Build locally with `docker build -t linesman-gci .` (or `podman build`).
 
+For a full production stack (Traefik + Let's Encrypt + CrowdSec/AppSec
+on an EL10 host) or the one-command container deployment, see
+[deploy/README.md](deploy/README.md).
+
 ## Checks
 
 ```sh

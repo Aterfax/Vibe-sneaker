@@ -1,0 +1,36 @@
+[Unit]
+Description=Traefik (Linesman GCI stack)
+After=network-online.target crowdsec.service linesman-gci.service
+Wants=network-online.target
+
+[Container]
+Image=docker.io/library/traefik:@TRAEFIK_IMAGE_TAG@
+ContainerName=linesman-traefik
+Network=edge.network
+IP=172.30.0.10
+PublishPort=80:80
+PublishPort=443:443
+Volume=/etc/traefik/traefik.yml:/etc/traefik/traefik.yml:ro,Z
+Volume=/etc/traefik/dynamic:/etc/traefik/dynamic:ro,Z
+Volume=/etc/traefik/secrets:/etc/traefik/secrets:ro,Z
+Volume=/var/lib/traefik/acme:/var/lib/traefik/acme:Z
+Volume=/var/lib/traefik/plugins:/plugins-storage:Z
+Volume=/var/log/traefik:/var/log/traefik:z
+PodmanArgs=--memory=192m --memory-swap=192m --pids-limit=256 --tmpfs /tmp
+HealthCmd=/usr/local/bin/traefik healthcheck --ping
+HealthInterval=30s
+HealthTimeout=5s
+HealthRetries=3
+HealthStartPeriod=10s
+DropCapability=ALL
+AddCapability=NET_BIND_SERVICE
+NoNewPrivileges=true
+ReadOnly=true
+AutoUpdate=@AUTO_UPDATE@
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
