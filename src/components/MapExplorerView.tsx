@@ -121,7 +121,9 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
     onViewportChange({
       centerLat: ab.lat,
       centerLon: ab.lon,
-      scaleNm: Math.min(viewport.scaleNm, 120),
+      // 12 NM: airfield and immediate surroundings fill the view
+      // without losing orientation; zoom further manually to 4 NM.
+      scaleNm: Math.min(viewport.scaleNm, 12),
     });
   };
 

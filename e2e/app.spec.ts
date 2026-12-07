@@ -489,6 +489,17 @@ test.describe('Linesman GCI end to end', () => {
     });
     await expect(page.getByLabel('Airbase details')).toBeHidden();
 
+    // Zoom to airfield scale: list select centres at 12 NM, then the
+    // zoom-in button reaches the 4 NM floor and stops there.
+    await page.getByRole('button', { name: /Batumi/ }).click();
+    await expect(page.getByLabel(/Viewport width 12 nautical miles/)).toBeVisible();
+    const zoomIn = page.getByRole('button', { name: 'Zoom In' });
+    for (let i = 0; i < 8; i++) await zoomIn.click();
+    await expect(page.getByLabel(/Viewport width 4\.0 nautical miles/)).toBeVisible();
+    await expect(page.getByLabel('Airbase details').getByText('UGSB')).toBeVisible();
+    // Scale bar stays sub-NM and truthful at this zoom.
+    await expect(page.getByText(/0\.(1|2|25|5) NM/)).toBeVisible();
+
     // Back to the scope: feed, theatre and contacts untouched, and the
     // explorer never opened a stream connection.
     await page.getByRole('button', { name: 'Radar Scope' }).click();

@@ -2,9 +2,41 @@ import { destinationPoint, normalizeAngle } from './geo';
 import type { GeoPoint, RadarTrack, TrackProximityAlert, UnitSystem } from '../types/gci';
 import { bearingDeg, distanceNm } from './geo';
 
+/** Closest zoom: 4 NM across the screen puts a ~1-2 NM runway/airfield
+ * across most of the viewport. */
+export const MIN_SCALE_NM = 4;
+/** Widest zoom: whole-theatre view. */
+export const MAX_SCALE_NM = 550;
+
+export function clampScaleNm(scaleNm: number): number {
+  if (!Number.isFinite(scaleNm)) return MAX_SCALE_NM;
+  return Math.max(MIN_SCALE_NM, Math.min(MAX_SCALE_NM, scaleNm));
+}
+
+/** Bullseye range-ring spacing for a given scale, so rings stay visible
+ * (and uncrowded) from whole-theatre down to airfield zoom. */
+export function ringStepNm(scaleNmPerScreen: number): number {
+  if (scaleNmPerScreen > 240) return 40;
+  if (scaleNmPerScreen > 110) return 25;
+  if (scaleNmPerScreen > 40) return 10;
+  if (scaleNmPerScreen > 12) return 5;
+  return 1;
+}
+
+/** Lat/lon graticule spacing in degrees for a given scale. */
+export function gridStepDeg(scaleNmPerScreen: number): number {
+  if (scaleNmPerScreen > 150) return 1;
+  if (scaleNmPerScreen > 60) return 0.5;
+  if (scaleNmPerScreen > 25) return 0.25;
+  if (scaleNmPerScreen > 10) return 0.1;
+  if (scaleNmPerScreen > 5) return 0.05;
+  return 0.02;
+}
+
 /** Round distances (NM) a scale bar may represent, ascending. */
 const SCALE_BAR_STEPS_NM = [
-  0.5, 1, 2, 5, 10, 15, 20, 25, 50, 75, 100, 150, 200, 300, 500,
+  0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 20, 25, 50, 75, 100, 150, 200, 300,
+  500,
 ];
 
 export interface ScaleBarChoice {
@@ -41,7 +73,9 @@ export function chooseScaleBar(
 }
 
 function formatTrimmed(value: number): string {
-  return Number.isInteger(value) ? String(value) : value.toFixed(1).replace(/\.0$/, '');
+  if (Number.isInteger(value)) return String(value);
+  // Two decimals so sub-NM bars stay truthful (0.25 NM = 0.46 km, not 0.5).
+  return value.toFixed(2).replace(/0$/, '').replace(/\.$/, '');
 }
 
 export interface LabelCandidate {
