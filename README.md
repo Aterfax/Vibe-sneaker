@@ -7,29 +7,106 @@ Named for Linesman, the British air-defence radar system.
 
 Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,
-threat/warning rings, watch zones, a threat matrix and an operator
-scratch pad (notes persisted in the browser only), with DDM/DMS/MGRS
-coordinate readouts. Tracks can be multi-selected (Ctrl/Cmd/Shift-click
-on the scope, contacts list or roster, checkboxes and shift-click ranges
-in the roster) and bulk-tagged; tags can also be applied to a whole
-aircraft/vehicle type, and tag profiles turn tags into default
-warning/threat rings (search contacts with `@tag`). It is fed by:
+warning/threat rings, watch zones, a threat matrix, an airspace roster and
+an operator scratch pad, fed by:
 
-- live Tacview real-time telemetry (ACMI) streams, relayed by the server from
-  an operator-configured roster (Hoggit GAW/TNN and Victor Romeo Sierra by default),
-- a built-in local simulation, or
+- live Tacview real-time telemetry (ACMI) streams, relayed by the server
+  from an operator-configured roster — by default Hoggit Georgia At War
+  (GAW) and Training Server (TNN) on Caucasus, and Victor Romeo Sierra
+  (VRS) on Syria,
+- a built-in local simulation (Caucasus, Persian Gulf and Syria carry
+  hand-authored simulation traffic), or
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
-  up to 256 MB — parsed locally in a background worker with progress.
+  up to 256 MB — parsed locally in a background worker with progress, then
+  played back on a scrubbable timeline. A built-in sample sortie is
+  included for trying playback without a recording.
+
+## Features
+
+**Scope.** APP-6-style track symbols with velocity leaders and breadcrumb
+trails, bullseye azimuth radials and range rings, airbases with runway
+headings, Esri basemaps (dark gray, imagery, topo, light gray, streets,
+relief) or a vector-radar layer with adjustable opacity, three themes
+(Radar, Amber, Day), imperial/metric units and magnetic/true headings.
+Track icons and labels can be toggled independently, trail length is
+adjustable (0–60 points), and data-block density is selectable; label
+decluttering prioritises selected, watched and hostile tracks. Pan and
+zoom work by mouse, keyboard and pinch. Cursor and selected-track
+coordinates read out in DDM (default), DMS or MGRS (WGS84 UTM, including
+the Norway and Svalbard zone exceptions), with all three formats shown in
+the inspector.
+
+**BRAA and calls.** Right-drag for an instant BRAA vector, or pin vectors
+between tracks: bearing (magnetic/true), range, altitude, aspect, closure,
+intercept heading and time-to-go, with a copyable radio call. The
+inspector also offers Bogey Dope (nearest hostile) and Tanker (nearest
+friendly tanker) vectors. The Picture Call dialog groups the hostile
+picture and lists flight-specific bogey-dope calls, ready to read out or
+copy as a full radio brief. The Threat Matrix lists every hostile with its
+nearest friendly unit, BRAA, aspect and closure, plus warning/threat-ring
+alerts and watch-bubble status.
+
+**Selection, tags and profiles.** Plain click selects one track;
+Ctrl/Cmd/Shift-click toggles tracks in and out of a multi-selection on the
+scope, contacts list and roster (checkboxes, shift-click ranges and
+select-all-filtered included). The last-clicked track is the primary and
+drives the inspector. A selection can be bulk-tagged, bulk-watched, or
+given a profile in one action. Tags can be applied per track or to a whole
+aircraft/vehicle type (type tags are global across theatres and shown
+dashed); a track's effective tags are the union of both. Tag profiles turn
+tags into default warning/threat rings: profiles are considered in list
+order, the first matching profile wins per radius, and a manually set
+per-track radius overrides the profile for that radius only. Contacts and
+roster search accept `@tag` queries; the roster additionally filters by
+coalition, domain, type, tagged/untagged and watched-only, sorts by
+column, and exports CSV. Note that bulk-removing a tag also clears it from
+the selected tracks' type rules.
+
+**Watching.** Watching a track (eye icon, or bulk Watch/Unwatch) is a
+local priority flag: it rings the track on the scope, sorts it to the top
+of the contacts list, raises its label priority under declutter, and
+includes it in the roster's Watched-only filter. It does not raise alerts
+or follow the track, and it is not shared with other operators.
+
+**Watch zones and alerts.** Circle and rectangle watch bubbles with a
+coalition filter can be drawn, moved and resized on the scope; breaches
+and warning/threat-ring intrusions are logged in the tactical event log
+and threat matrix, with optional audio chimes (off by default).
+
+**Clocks, timers and notes.** Three clocks run side by side: ZULU (real
+UTC), LOCAL (browser timezone) and MISSION (live feed, simulation or
+recording reference time). Hack timers can be added, paused and reset from
+the ribbon. The scratch pad is a persistent notepad stored only in the
+browser.
+
+**Theatres.** All eleven DCS theatres are supported, one data file each
+under `src/data/theaters/`: Caucasus, Persian Gulf, Syria, Afghanistan,
+Falklands, Kola, Marianas, Nevada, Normandy, Sinai and The Channel. Each
+provides centre, bullseye, approximate magnetic variation and airbases, so
+live servers and imported recordings centre correctly on any map. Beyond
+the first three, airbase coalition is neutral (ownership is
+mission-dependent) and there is no built-in simulation traffic.
+
+**Operator state.** Settings, watch zones, warning/threat rings and
+per-track tags are kept per theatre; type tags, profiles and watched-track
+ids are global. Everything — including scratch-pad notes — persists in
+browser `localStorage` only and is never sent to the server, so a reload
+or server switch does not wipe the operator's setup. The layout adapts to
+small screens with drawers for the panels.
 
 ## Screenshots
 
-Radar scope with BRAA vectoring, watch bubbles and the contact inspector
-(built-in Local Simulation, Caucasus):
+Radar scope with BRAA vectoring, watch bubbles, tag/profile rings and the
+contact inspector (built-in Local Simulation, Caucasus):
 
-![Linesman GCI radar scope showing friendly and hostile tracks, watch bubbles, a BRAA vector and the contact inspector](docs/screenshots/scope.jpg)
+![Linesman GCI radar scope showing friendly and hostile tracks, watch bubbles, a BRAA vector, three clocks and the contact inspector with tags](docs/screenshots/scope.jpg)
 
-Threat Matrix: nearest-friendly BRAA, aspect and closure for every hostile,
-plus watch-bubble status:
+Airspace Roster: filtering, multi-selection and bulk tagging:
+
+![Airspace Contact Roster with filters, two selected tracks and the bulk-tag bar](docs/screenshots/roster.jpg)
+
+Threat Matrix: nearest-friendly BRAA, aspect and closure for every
+hostile, plus warning/threat-ring alerts and watch-bubble status:
 
 ![Threat Matrix listing hostile units with nearest friendly unit, BRAA bearing and range, aspect and closure](docs/screenshots/threat-matrix.jpg)
 
@@ -64,7 +141,9 @@ NODE_ENV=production npm start
 ## Container image
 
 CI publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub
-Container Registry on every push to `main` and on version tags. Just run it:
+Container Registry on every push to `main` and on version tags, gated on
+lint, tests, build and dependency audit passing on the exact commit. Just
+run it:
 
 ```sh
 docker run --rm -p 3000:3000 ghcr.io/aterfax/linesman-gci:latest
@@ -72,11 +151,13 @@ docker run --rm -p 3000:3000 ghcr.io/aterfax/linesman-gci:latest
 ```
 
 Then open <http://localhost:3000>. Tags: `latest` (main), `main`,
-`sha-<short>` per commit, and semver tags for releases.
+`sha-<short>` per commit, and semver tags for releases. The image runs as
+a non-root user and carries a healthcheck against `/api/health`.
 
 Configuration is via environment variables (see `.env.example`), e.g.
-`-e TRUST_PROXY=true` behind a trusted reverse proxy. To use a custom server
-roster, mount it into the container and point `TACVIEW_CONFIG_PATH` at it:
+`-e TRUST_PROXY=true` behind a trusted reverse proxy. To use a custom
+server roster, mount it into the container and point `TACVIEW_CONFIG_PATH`
+at it:
 
 ```sh
 docker run --rm -p 3000:3000 \
@@ -91,34 +172,43 @@ Build locally with `docker build -t linesman-gci .` (or `podman build`).
 
 ```sh
 npm run lint    # tsc --noEmit (strict)
-npm test        # unit tests (node:test via tsx)
+npm test        # unit and integration tests (node:test via tsx)
 npm run build   # production bundle
 npm run e2e     # Playwright end-to-end tests (builds + serves the app itself)
 ```
 
 The e2e suite (`e2e/`) drives the production build in Chromium: roster
-loading and server switching, endpoint redaction, keyboard pan/zoom, watch
-bubbles and operator-state persistence, ACMI sample/zip import and playback,
-picture call, and the mobile inspector drawer. It never depends on the live
-Tacview feed or map tiles. First run needs the browser once:
-`npx playwright install chromium`.
+loading and server switching, the three clocks, scratch-pad persistence,
+coordinate-format switching, display toggles, non-Hoggit theatre
+resolution, tagging with profile rings and `@tag` search, roster
+multi-select bulk tagging and type tags, endpoint redaction, keyboard
+pan/zoom, watch bubbles and operator-state persistence, ACMI sample/zip
+import and playback, picture call, and the mobile inspector drawer. It
+never depends on the live Tacview feed or map tiles. First run needs the
+browser once: `npx playwright install chromium`.
 
-GitHub Actions runs the same checks, the Playwright e2e suite, plus `npm audit --audit-level=high` on
-every push to `main` and every pull request, on Node 22 and 24
-(`.github/workflows/ci.yml`). Dependabot proposes weekly npm and
-GitHub Actions updates.
+GitHub Actions runs lint, tests, build and `npm audit --audit-level=high`
+on Node 22 and 24, plus the Playwright e2e suite, on every push to `main`
+and every pull request (`.github/workflows/ci.yml`). The container
+workflow (`.github/workflows/container.yml`) builds the image on pull
+requests without publishing, and publishes only after the same checks pass
+on the commit being released. Dependabot proposes weekly npm and GitHub
+Actions updates.
 
 ## Server roster and relay security
 
 Browsers never dial Tacview endpoints directly and cannot supply arbitrary
-hosts, ports or passwords. They select a server by id; the relay resolves the
-endpoint from operator configuration (`config/servers.json`, or
-`TACVIEW_CONFIG_PATH` pointing at another file inside the repo) and enforces:
+hosts, ports or passwords. They select a server by id; the relay resolves
+the endpoint from operator configuration (`config/servers.json`, or
+`TACVIEW_CONFIG_PATH` pointing at another file inside the repo) and
+enforces:
 
 - a host/port whitelist (`strict` mode by default),
-- blocking of private, loopback, link-local and other restricted addresses,
-  including DNS answers, with the connection pinned to the validated address,
-- per-IP and global concurrent stream caps, plus a per-IP attempt rate limit,
+- blocking of private, loopback, link-local and other restricted
+  addresses, including DNS answers, with the connection pinned to the
+  validated address,
+- per-IP and global concurrent stream caps, plus a per-IP attempt rate
+  limit,
 - Tacview banner verification before any data is relayed,
 - **one shared upstream connection per configured server**, fanned out to
   every viewer. Late joiners first receive a merged ACMI state snapshot
@@ -127,25 +217,25 @@ endpoint from operator configuration (`config/servers.json`, or
   buffering without bound or stalling the shared feed, and the upstream
   closes shortly after the last viewer leaves.
 
-Each roster entry's `theaterId` selects the scope's theatre data
-(centre, bullseye, magnetic variation, airbases). Valid ids: `caucasus`,
+Each roster entry's `theaterId` selects the scope's theatre data (centre,
+bullseye, magnetic variation, airbases). Valid ids: `caucasus`,
 `persian-gulf`, `syria`, `afghanistan`, `falklands`, `kola`, `marianas`,
 `nevada`, `normandy`, `sinai`, `the-channel`.
 
 Endpoint addresses, whitelist patterns and passwords are **not** sent to
 browsers. If a roster entry needs a password, put it in a git-ignored
-`config/*.local.json` file and set `TACVIEW_CONFIG_PATH` accordingly — never
-commit real passwords. Note the Tacview handshake itself sends the password
-in clear text over TCP; only use it on networks you trust.
+`config/*.local.json` file and set `TACVIEW_CONFIG_PATH` accordingly —
+never commit real passwords. Note the Tacview handshake itself sends the
+password in clear text over TCP; only use it on networks you trust.
 
-The relay is unauthenticated by design, for public telemetry feeds. The caps
-above bound abuse, but if you deploy it publicly and want access control,
-put it behind an authenticating reverse proxy. If that proxy sets
-`X-Forwarded-For`, also set `TRUST_PROXY=true` so per-IP limits use the real
-client address; leave it unset otherwise, as the header is spoofable by
-direct clients. Note some proxies (Cloudflare) append the real address to a
-client-supplied `X-Forwarded-For` instead of replacing it, leaving its first
-entry spoofable; behind Cloudflare also set
+The relay is unauthenticated by design, for public telemetry feeds. The
+caps above bound abuse, but if you deploy it publicly and want access
+control, put it behind an authenticating reverse proxy. If that proxy sets
+`X-Forwarded-For`, also set `TRUST_PROXY=true` so per-IP limits use the
+real client address; leave it unset otherwise, as the header is spoofable
+by direct clients. Note some proxies (Cloudflare) append the real address
+to a client-supplied `X-Forwarded-For` instead of replacing it, leaving
+its first entry spoofable; behind Cloudflare also set
 `CLIENT_IP_HEADER=cf-connecting-ip` so limits use the header Cloudflare
 overwrites.
 
@@ -154,30 +244,42 @@ Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
 `UPSTREAM_IDLE_GRACE_MS` (10000; how long a shared upstream is held after
 the last viewer leaves, so refreshes reuse it), and
 `MAX_SUBSCRIBER_BUFFER_BYTES` (4194304; slow-viewer disconnect threshold).
+Whitelist behaviour can be tuned with `TACVIEW_WHITELIST_MODE`,
+`TACVIEW_ALLOWLIST`, `TACVIEW_ALLOWED_PORTS` and `TACVIEW_ALLOW_PRIVATE`
+(see `.env.example`).
 
 ## Layout
 
 - `server.ts` — Express server: static hosting plus the Tacview relay.
 - `server-utils.ts` — relay policy helpers (whitelist, IP checks, rate
   limiting, public roster redaction), unit-tested in `tests/`.
-- `src/` — React/TypeScript client: radar canvas, panels, ACMI parser,
-  geo/BRAA maths, simulation engine and theatre data.
+- `src/` — React/TypeScript client: radar canvas, panels, roster and
+  threat views, ACMI parser and import worker, geo/BRAA maths, coordinate
+  formats, tag/profile logic, simulation engine and operator-state
+  persistence.
+- `src/data/theaters/` — one file per DCS theatre, aggregated by
+  `index.ts`.
 - `config/servers.json` — default operator server roster and whitelist.
+- `tests/` — unit and integration tests, including a real Georgia At War
+  recording kept in Git LFS under `tests/fixtures/recordings/` for import
+  profiling (see the README there before fetching it).
+- `e2e/` — Playwright end-to-end suite against the production build.
+- `Dockerfile`, `.github/workflows/` — container image and CI.
 
 ## AI disclosure
 
 This project was developed with substantial AI assistance. Much of the
 code, tests, documentation and screenshots were generated or revised by
-Muse, Meta's AI personal agent, working under the maintainer's
-direction. The human maintainer sets the requirements and reviews and
-merges changes, and the project is checked by automated linting, unit
-and integration tests, end-to-end tests and CI.
+Muse, Meta's AI personal agent, working under the maintainer's direction.
+The human maintainer sets the requirements and reviews and merges changes,
+and the project is checked by automated linting, unit and integration
+tests, end-to-end tests and CI.
 
-That process reduces risk but does not eliminate it: AI-generated code
-can contain errors, insecure assumptions or subtle behavioural bugs
-despite review and testing. Audit the code before deploying it,
-particularly the network-facing Tacview relay and your server
-configuration, and report anything you find via GitHub issues.
+That process reduces risk but does not eliminate it: AI-generated code can
+contain errors, insecure assumptions or subtle behavioural bugs despite
+review and testing. Audit the code before deploying it, particularly the
+network-facing Tacview relay and your server configuration, and report
+anything you find via GitHub issues.
 
 ## Licence
 
