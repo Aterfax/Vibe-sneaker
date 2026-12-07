@@ -2,6 +2,9 @@
 
 Named for Linesman, the British air-defence radar system.
 
+> **AI disclosure:** this project was developed with substantial AI
+> assistance. See [AI disclosure](#ai-disclosure) below.
+
 Browser-based Ground-Controlled Intercept (GCI) console for DCS World. It
 renders a tactical radar scope with BRAA vectoring, bullseye navigation,
 threat/warning rings, watch zones and a threat matrix, fed by:
@@ -145,6 +148,21 @@ the last viewer leaves, so refreshes reuse it), and
 - `src/` — React/TypeScript client: radar canvas, panels, ACMI parser,
   geo/BRAA maths, simulation engine and theatre data.
 - `config/servers.json` — default operator server roster and whitelist.
+
+## AI disclosure
+
+This project was developed with substantial AI assistance. Much of the
+code, tests, documentation and screenshots were generated or revised by
+Muse, Meta's AI personal agent, working under the maintainer's
+direction. The human maintainer sets the requirements and reviews and
+merges changes, and the project is checked by automated linting, unit
+and integration tests, end-to-end tests and CI.
+
+That process reduces risk but does not eliminate it: AI-generated code
+can contain errors, insecure assumptions or subtle behavioural bugs
+despite review and testing. Audit the code before deploying it,
+particularly the network-facing Tacview relay and your server
+configuration, and report anything you find via GitHub issues.
 
 ## Licence
 
