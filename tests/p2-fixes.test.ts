@@ -18,6 +18,12 @@ import {
   tileRetryDelayMs,
   trackLabelPriority,
 } from '../src/utils/scopePerf.ts';
+import {
+  loadScratchPad,
+  saveScratchPad,
+  sanitizeScratchPad,
+  MAX_SCRATCH_PAD_CHARS,
+} from '../src/utils/scratchPad.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
 function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
@@ -235,5 +241,35 @@ describe('proximity pre-filter equivalence', () => {
       assert.ok(Math.abs((fast?.rangeNm ?? 0) - bruteRange) < 1e-9);
     }
     assert.equal(nearestTrack(42, 42, []), null);
+  });
+});
+
+describe('scratch pad persistence', () => {
+  test('round-trips through storage and caps length', () => {
+    const store = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    };
+    assert.equal(loadScratchPad(storage), '');
+    saveScratchPad('freq 251.0\nTOT 1415Z', storage);
+    assert.equal(loadScratchPad(storage), 'freq 251.0\nTOT 1415Z');
+    saveScratchPad('x'.repeat(MAX_SCRATCH_PAD_CHARS + 10), storage);
+    assert.equal(loadScratchPad(storage).length, MAX_SCRATCH_PAD_CHARS);
+    assert.equal(sanitizeScratchPad(42), '');
+    assert.equal(sanitizeScratchPad(null), '');
+  });
+
+  test('storage failures do not throw', () => {
+    const broken = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('full');
+      },
+    };
+    assert.equal(loadScratchPad(broken), '');
+    saveScratchPad('notes', broken);
   });
 });
