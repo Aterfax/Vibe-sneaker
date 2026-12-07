@@ -24,7 +24,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         onClick={() => onSelectView('SCOPE')}
         className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
       >
-        Overlord GCI
+        Linesman GCI
       </button>
 
       {/* Zone 2: 4 concise single-line nav links */}

@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import {
+  destinationPoint,
+  distanceNm,
+  formatCoords,
+  normalizeLongitude,
+} from '../src/utils/geo.ts';
+import {
+  chooseScaleBar,
+  computeTrackAlerts,
+  declutterLabels,
+  elapsedStepSec,
+  geodesicRingPoints,
+  nearestTrack,
+  shouldRetryTile,
+  spokeScreenAngleRad,
+  tileRetryDelayMs,
+  trackLabelPriority,
+} from '../src/utils/scopePerf.ts';
+import type { RadarTrack } from '../src/types/gci.ts';
+
+function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
+  return {
+    id: 't',
+    callsign: 'Test 1',
+    type: 'F-16CM',
+    coalition: 'BLUE',
+    domain: 'AIR',
+    role: 'FIGHTER',
+    lat: 42,
+    lon: 42,
+    altitudeFt: 20000,
+    speedKt: 400,
+    headingDeg: 0,
+    verticalFpm: 0,
+    history: [],
+    ...overrides,
+  };
+}
+
+// Deterministic pseudo-random generator for equivalence checks.
+function seededRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 1103515245 + 12345) % 2147483648;
+    return state / 2147483648;
+  };
+}
+
+describe('coordinate formatting fixes', () => {
+  test('formatCoords carries rounded minutes into degrees', () => {
+    assert.equal(formatCoords(41.9999999, 41.9999999), "N42°00.00' E042°00.00'");
+    assert.equal(formatCoords(-0.5, -0.25), "S00°30.00' W000°15.00'");
+    assert.equal(formatCoords(42.32, 41.72), "N42°19.20' E041°43.20'");
+  });
+
+  test('destinationPoint normalises longitude across the antimeridian', () => {
+    const dest = destinationPoint(0, 179.9, 90, 30);
+    assert.ok(dest.lon < -179 && dest.lon >= -180, `lon ${dest.lon}`);
+    assert.ok(Math.abs(normalizeLongitude(180.4) - -179.6) < 1e-9);
+    assert.equal(normalizeLongitude(-540), -180);
+    assert.ok(Math.abs(normalizeLongitude(41.72) - 41.72) < 1e-9);
+  });
+});
+
+describe('chooseScaleBar', () => {
+  test('label always matches true pixel width, even at high zoom', () => {
+    // 20 NM across a 960px screen: 48 px/NM. Old code clamped a 10 NM bar
+    // (480px) to 120px while still labelling it 10 NM.
+    const bar = chooseScaleBar(48, 'IMPERIAL');
+    assert.ok(bar.widthPx <= 120);
+    assert.equal(bar.widthPx, Math.round(bar.distanceNm * 48));
+    assert.equal(bar.label, `${bar.distanceNm} NM`);
+  });
+
+  test('picks round distances across zoom levels and units', () => {
+    assert.equal(chooseScaleBar(2, 'IMPERIAL').distanceNm, 50); // 100px
+    assert.equal(chooseScaleBar(0.5, 'IMPERIAL').distanceNm, 200); // 100px
+    const metric = chooseScaleBar(2, 'METRIC');
+    assert.equal(metric.label, '92.6 km');
+    assert.equal(metric.widthPx, 100);
+  });
+});
+
+describe('declutterLabels', () => {
+  test('highest priority wins overlaps; others are dropped', () => {
+    const placed = declutterLabels(
+      [
+        { id: 'low', x: 100, y: 100, width: 80, height: 30, priority: 10 },
+        { id: 'high', x: 110, y: 105, width: 80, height: 30, priority: 90 },
+        { id: 'far', x: 400, y: 300, width: 80, height: 30, priority: 10 },
+      ],
+      800,
+      600
+    );
+    assert.deepEqual(
+      placed.map((p) => p.id).sort(),
+      ['far', 'high']
+    );
+  });
+
+  test('labels are clamped inside the viewport', () => {
+    const [placed] = declutterLabels(
+      [{ id: 'edge', x: 780, y: 590, width: 80, height: 30, priority: 1 }],
+      800,
+      600
+    );
+    assert.ok(placed.placedX + placed.width <= 800);
+    assert.ok(placed.placedY + placed.height <= 600);
+    assert.ok(placed.placedX >= 0 && placed.placedY >= 0);
+  });
+
+  test('track priority: selected > watched hostile > hostile > friendly > ground', () => {
+    const red = makeTrack({ coalition: 'RED' });
+    const blue = makeTrack({ coalition: 'BLUE' });
+    const ground = makeTrack({ coalition: 'RED', domain: 'GROUND' });
+    assert.ok(trackLabelPriority(red, true, false) > trackLabelPriority({ ...red, watched: true }, false, false));
+    assert.ok(trackLabelPriority({ ...red, watched: true }, false, false) > trackLabelPriority(red, false, false));
+    assert.ok(trackLabelPriority(red, false, false) > trackLabelPriority(blue, false, false));
+    assert.ok(trackLabelPriority(blue, false, false) > trackLabelPriority(ground, false, false));
+  });
+});
+
+describe('geodesic rings and spokes', () => {
+  test('every ring point is the ring radius from the centre', () => {
+    const points = geodesicRingPoints(42, 42, 50, 36);
+    assert.equal(points.length, 37);
+    for (const pt of points) {
+      assert.ok(Math.abs(distanceNm(42, 42, pt.lat, pt.lon) - 50) < 0.01);
+    }
+    // North point is ~50/60 degree of latitude above centre; east point
+    // spans more longitude degrees (Mercator scale change the old
+    // screen-space circle ignored).
+    const north = points[0];
+    const east = points[9];
+    assert.ok(Math.abs(north.lat - 42 - 50 / 60) < 0.02);
+    assert.ok(east.lon - 42 > 50 / 60);
+  });
+
+  test('MAG spokes rotate by magnetic variation, TRUE spokes do not', () => {
+    const trueAngle = spokeScreenAngleRad(0, false, 6);
+    const magAngle = spokeScreenAngleRad(0, true, 6);
+    assert.ok(Math.abs(trueAngle - -Math.PI / 2) < 1e-9);
+    assert.ok(Math.abs(magAngle - trueAngle - (6 * Math.PI) / 180) < 1e-9);
+  });
+});
+
+describe('tile retry policy', () => {
+  test('backoff doubles, caps at 30s, and stops after max retries', () => {
+    assert.equal(tileRetryDelayMs(0), 1000);
+    assert.equal(tileRetryDelayMs(1), 2000);
+    assert.equal(tileRetryDelayMs(10), 30000);
+    assert.equal(shouldRetryTile('error', 0, 0, 999), false);
+    assert.equal(shouldRetryTile('error', 0, 0, 1000), true);
+    assert.equal(shouldRetryTile('error', 0, 5, 10_000_000), false);
+    assert.equal(shouldRetryTile('loaded', 0, 0, 10_000_000), false);
+    assert.equal(shouldRetryTile('loading', undefined, 0, 10_000_000), false);
+  });
+});
+
+describe('elapsedStepSec', () => {
+  test('measures real elapsed time and clamps background-tab gaps', () => {
+    assert.equal(elapsedStepSec(1000, 1250), 0.25);
+    assert.equal(elapsedStepSec(1000, 1600), 0.6); // throttled interval
+    assert.equal(elapsedStepSec(1000, 61_000), 1); // clamped
+    assert.equal(elapsedStepSec(1000, 900), 0); // never negative
+    assert.equal(elapsedStepSec(Number.NaN, 1000), 0);
+  });
+});
+
+describe('proximity pre-filter equivalence', () => {
+  test('computeTrackAlerts matches brute force on a generated picture', () => {
+    const rand = seededRandom(42);
+    const tracks: RadarTrack[] = [];
+    for (let i = 0; i < 120; i++) {
+      tracks.push(
+        makeTrack({
+          id: `t${i}`,
+          callsign: `T${i}`,
+          coalition: i % 3 === 0 ? 'RED' : i % 3 === 1 ? 'BLUE' : 'NEUTRAL',
+          lat: 40 + rand() * 5,
+          lon: 40 + rand() * 5,
+          speedKt: 100 + rand() * 500,
+          warningRadiusNm: i % 4 === 0 ? 30 : undefined,
+          threatRadiusNm: i % 4 === 0 ? 15 : undefined,
+        })
+      );
+    }
+
+    const fast = computeTrackAlerts(tracks, true, 6);
+
+    // Brute-force reference: exact maths for every pair, no pre-filter.
+    const bruteIds: string[] = [];
+    for (const guarded of tracks) {
+      const wr = guarded.warningRadiusNm ?? 0;
+      const tr = guarded.threatRadiusNm ?? 0;
+      if (wr <= 0 && tr <= 0) continue;
+      for (const other of tracks) {
+        if (other.id === guarded.id || other.domain !== 'AIR' || other.speedKt < 25) continue;
+        if (other.coalition === 'NEUTRAL' || other.coalition === guarded.coalition) continue;
+        const range = distanceNm(guarded.lat, guarded.lon, other.lat, other.lon);
+        if (tr > 0 && range <= tr) bruteIds.push(`tr:${guarded.id}:${other.id}`);
+        else if (wr > 0 && range <= wr) bruteIds.push(`wr:${guarded.id}:${other.id}`);
+      }
+    }
+    assert.deepEqual(
+      fast.map((a) => a.id).sort(),
+      bruteIds.sort()
+    );
+    assert.ok(fast.length > 0, 'generated picture should produce alerts');
+  });
+
+  test('nearestTrack matches brute force', () => {
+    const rand = seededRandom(7);
+    const candidates = Array.from({ length: 80 }, (_, i) => ({
+      id: `c${i}`,
+      lat: 38 + rand() * 8,
+      lon: 38 + rand() * 8,
+    }));
+    for (let q = 0; q < 25; q++) {
+      const lat = 38 + rand() * 8;
+      const lon = 38 + rand() * 8;
+      const fast = nearestTrack(lat, lon, candidates);
+      let brute: (typeof candidates)[number] | null = null;
+      let bruteRange = Infinity;
+      for (const c of candidates) {
+        const r = distanceNm(lat, lon, c.lat, c.lon);
+        if (r < bruteRange) {
+          bruteRange = r;
+          brute = c;
+        }
+      }
+      assert.equal(fast?.track.id, brute?.id);
+      assert.ok(Math.abs((fast?.rangeNm ?? 0) - bruteRange) < 1e-9);
+    }
+    assert.equal(nearestTrack(42, 42, []), null);
+  });
+});

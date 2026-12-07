@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { LocateFixed, ShieldAlert } from 'lucide-react';
 import { RadarTrack, ScopeSettings, TrackProximityAlert, WatchZone } from '../types/gci';
 import { computeBraa, formatAltitude, formatBearing, formatDistance } from '../utils/geo';
+import { nearestTrack } from '../utils/scopePerf';
 
 interface ThreatMatrixViewProps {
   tracks: RadarTrack[];
@@ -47,23 +48,9 @@ export const ThreatMatrixView: React.FC<ThreatMatrixViewProps> = ({
   const interceptPairs = useMemo(() => {
     return hostileTracks
       .map((hostile) => {
-        let closestFriendly: RadarTrack | null = null;
-        let minRange = Infinity;
-        for (const friendly of blueAssets) {
-          const b = computeBraa(
-            friendly.lat,
-            friendly.lon,
-            hostile.lat,
-            hostile.lon,
-            hostile,
-            friendly,
-            magneticVarDeg
-          );
-          if (b.rangeNm < minRange) {
-            minRange = b.rangeNm;
-            closestFriendly = friendly;
-          }
-        }
+        // Approximate-distance shortlist, then exact BRAA only for the winner
+        // (previously full BRAA trig ran for every hostile/friendly pair).
+        const closestFriendly = nearestTrack(hostile.lat, hostile.lon, blueAssets)?.track ?? null;
         const braa = closestFriendly
           ? computeBraa(
               closestFriendly.lat,

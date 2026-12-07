@@ -89,7 +89,7 @@ export const THEATERS: TheaterData[] = [
     initialTracks: [
       {
         id: 'blue-overlord',
-        callsign: 'Overlord 1-1',
+        callsign: 'Linesman 1-1',
         pilot: 'MAGIC / E-3A',
         type: 'E-3A Sentry',
         coalition: 'BLUE',

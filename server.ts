@@ -4,38 +4,47 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import type { Request, Response } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  AttemptRateLimiter,
+  getClientIp,
+  isHostAndPortWhitelisted,
+  isPrivateOrRestrictedIp,
+  parseBooleanEnv,
+  parseBoundedInt,
+  sanitizeHostInput,
+  toPublicRelayPolicy,
+  toPublicServerList,
+  type OperatorServerEntry,
+  type OperatorWhitelistConfig,
+} from './server-utils.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = parseBoundedInt(process.env.PORT, 3000, 1, 65535);
+const HOST = process.env.HOST?.trim() || '0.0.0.0';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+// Only honour X-Forwarded-For when the operator runs a trusted reverse proxy
+// in front of this process; otherwise it is client-spoofable.
+const TRUST_PROXY = parseBooleanEnv(process.env.TRUST_PROXY, false);
+const MAX_STREAMS_PER_IP = parseBoundedInt(process.env.MAX_STREAMS_PER_IP, 10, 1, 1000);
+const MAX_STREAMS_TOTAL = parseBoundedInt(process.env.MAX_STREAMS_TOTAL, 50, 1, 10000);
+const STREAM_ATTEMPTS_PER_MINUTE = parseBoundedInt(
+  process.env.STREAM_ATTEMPTS_PER_MINUTE,
+  30,
+  1,
+  100000
+);
 const DEFAULT_ALLOWED_HOSTS = ['*.hoggitworld.com', 'atwar.online'];
 const DEFAULT_ALLOWED_PORTS = [42674, 42675, 42676, 42677, 42678, 42679, 42680];
-const MAX_STREAMS_PER_IP = 10;
 const CONNECT_TIMEOUT_MS = 7000;
 const HANDSHAKE_VERIFY_TIMEOUT_MS = 6000;
+const MAX_BANNER_BYTES = 8192;
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, 'config', 'servers.json');
-
-interface OperatorServerEntry {
-  id: string;
-  name: string;
-  kind: 'TACVIEW_ACMI' | 'LOCAL_SIM';
-  host?: string;
-  port?: number;
-  password?: string;
-  theaterId: string;
-  notes?: string;
-}
-
-interface OperatorWhitelistConfig {
-  mode: 'strict' | 'open';
-  allowedHosts: string[];
-  allowedPorts: number[];
-  allowPrivate: boolean;
-}
 
 interface OperatorConfig {
   whitelist: OperatorWhitelistConfig;
@@ -49,6 +58,9 @@ interface ActiveStreamEntry {
 
 const activeStreamsByIp = new Map<string, number>();
 const activeStreamByClientId = new Map<string, ActiveStreamEntry>();
+const activeStreamEntries = new Set<ActiveStreamEntry>();
+const streamAttemptLimiter = new AttemptRateLimiter(STREAM_ATTEMPTS_PER_MINUTE, 60_000);
+let activeStreamsTotal = 0;
 
 function resolveConfigFilePath(): string {
   const custom = process.env.TACVIEW_CONFIG_PATH?.trim();
@@ -76,7 +88,10 @@ function loadOperatorConfig(): OperatorConfig {
     const raw = fs.readFileSync(configPath, 'utf8');
     parsed = JSON.parse(raw);
   } catch (err) {
-    console.warn(`Unable to read operator config at ${configPath}:`, err instanceof Error ? err.message : err);
+    console.warn(
+      `Unable to read operator config at ${configPath}:`,
+      err instanceof Error ? err.message : err
+    );
   }
 
   // Whitelist originates from filesystem config, with optional operator env overrides
@@ -86,15 +101,18 @@ function loadOperatorConfig(): OperatorConfig {
     envMode === 'open'
       ? 'open'
       : envMode === 'strict'
-      ? 'strict'
-      : fileWl.mode === 'open'
-      ? 'open'
-      : 'strict';
+        ? 'strict'
+        : fileWl.mode === 'open'
+          ? 'open'
+          : 'strict';
 
   const envAllowlist = process.env.TACVIEW_ALLOWLIST?.trim();
   let allowedHosts: string[] = DEFAULT_ALLOWED_HOSTS;
   if (envAllowlist) {
-    const list = envAllowlist.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const list = envAllowlist
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
     if (list.length > 0) allowedHosts = list;
   } else if (Array.isArray(fileWl.allowedHosts)) {
     const list = fileWl.allowedHosts
@@ -125,15 +143,22 @@ function loadOperatorConfig(): OperatorConfig {
       : fileWl.allowPrivate === true;
 
   const servers: OperatorServerEntry[] = [];
+  const seenIds = new Set<string>();
   if (Array.isArray(parsed.servers)) {
     for (const item of parsed.servers) {
       if (!item || typeof item !== 'object') continue;
       const rec = item as Record<string, unknown>;
       const id = typeof rec.id === 'string' ? rec.id.trim() : '';
       const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-      const kind = rec.kind === 'LOCAL_SIM' ? 'LOCAL_SIM' : rec.kind === 'TACVIEW_ACMI' ? 'TACVIEW_ACMI' : null;
+      const kind =
+        rec.kind === 'LOCAL_SIM' ? 'LOCAL_SIM' : rec.kind === 'TACVIEW_ACMI' ? 'TACVIEW_ACMI' : null;
       const theaterId = typeof rec.theaterId === 'string' ? rec.theaterId.trim() : 'caucasus';
       if (!id || !name || !kind) continue;
+      if (seenIds.has(id)) {
+        console.warn(`Ignoring duplicate server id "${id}" in operator config.`);
+        continue;
+      }
+      seenIds.add(id);
 
       if (kind === 'LOCAL_SIM') {
         servers.push({
@@ -168,118 +193,31 @@ function loadOperatorConfig(): OperatorConfig {
   };
 }
 
-function ipv4ToInt(ip: string): number | null {
-  const parts = ip.split('.').map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return null;
+// Cache the parsed config keyed by file identity so request handling does not
+// synchronously re-read and re-parse it on every API call. Operator edits are
+// picked up when the file's mtime/size changes.
+let configCache: { key: string; config: OperatorConfig } | null = null;
+
+function getOperatorConfig(): OperatorConfig {
+  const configPath = resolveConfigFilePath();
+  let stamp = 'unreadable';
+  try {
+    const stat = fs.statSync(configPath);
+    stamp = `${stat.mtimeMs}:${stat.size}`;
+  } catch {
+    // Fall through: loadOperatorConfig logs and returns defaults.
   }
-  return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
-}
-
-function matchesIpv4Cidr(ip: string, cidr: string): boolean {
-  const [netStr, prefixStr] = cidr.split('/');
-  const prefix = Number(prefixStr);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
-  const ipInt = ipv4ToInt(ip);
-  const netInt = ipv4ToInt(netStr);
-  if (ipInt === null || netInt === null) return false;
-  if (prefix === 0) return true;
-  const mask = (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipInt & mask) === (netInt & mask);
-}
-
-function isPrivateOrRestrictedIpv4(ip: string): boolean {
-  const parts = ip.split('.').map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return true;
-  }
-  const [a, b] = parts;
-  if (a === 0) return true;
-  if (a === 10) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 0 && parts[2] === 0) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function isPrivateOrRestrictedIp(ip: string): boolean {
-  const version = net.isIP(ip);
-  if (version === 4) {
-    return isPrivateOrRestrictedIpv4(ip);
-  }
-  if (version === 6) {
-    const lower = ip.toLowerCase();
-    if (lower === '::' || lower === '::1') return true;
-    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-    if (lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
-      return true;
-    }
-    if (lower.startsWith('ff')) return true;
-    if (lower.startsWith('::ffff:')) {
-      const mappedV4 = lower.slice(7);
-      if (net.isIP(mappedV4) === 4) {
-        return isPrivateOrRestrictedIpv4(mappedV4);
-      }
-      return true;
-    }
-    return false;
-  }
-  return true;
-}
-
-function isHostAndPortWhitelisted(host: string, port: number, wl: OperatorWhitelistConfig): boolean {
-  if (wl.mode === 'open') return true;
-  const lowerHost = host.toLowerCase();
-
-  for (const pat of wl.allowedHosts) {
-    let patHost = pat;
-    let patPort: number | null = null;
-    const colonIdx = pat.lastIndexOf(':');
-    if (colonIdx > 0 && !pat.includes(']')) {
-      const maybePort = Number(pat.slice(colonIdx + 1));
-      if (Number.isInteger(maybePort) && maybePort > 0 && maybePort <= 65535) {
-        patHost = pat.slice(0, colonIdx);
-        patPort = maybePort;
-      }
-    }
-
-    if (patPort !== null && patPort !== port) continue;
-
-    if (patHost.includes('/') && net.isIP(lowerHost) === 4) {
-      if (matchesIpv4Cidr(lowerHost, patHost)) return true;
-    } else if (patHost.startsWith('*.')) {
-      const suffix = patHost.slice(1);
-      if (lowerHost.endsWith(suffix) || lowerHost === patHost.slice(2)) return true;
-    } else if (lowerHost === patHost) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function sanitizeHostInput(rawHost: unknown): string | null {
-  if (typeof rawHost !== 'string') return null;
-  const trimmed = rawHost.trim();
-  if (!trimmed || trimmed.length > 253) return null;
-  if (/[\s/\\:@?#]/.test(trimmed) && net.isIP(trimmed) !== 6) return null;
-  if (net.isIP(trimmed) !== 0) return trimmed;
-  if (/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/.test(trimmed)) {
-    return trimmed;
-  }
-  return null;
-}
-
-function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length > 0) {
-    return fwd.split(',')[0].trim();
-  }
-  return req.socket.remoteAddress || 'unknown';
+  const envKey = [
+    process.env.TACVIEW_WHITELIST_MODE ?? '',
+    process.env.TACVIEW_ALLOWLIST ?? '',
+    process.env.TACVIEW_ALLOWED_PORTS ?? '',
+    process.env.TACVIEW_ALLOW_PRIVATE ?? '',
+  ].join('|');
+  const key = `${configPath}|${stamp}|${envKey}`;
+  if (configCache?.key === key) return configCache.config;
+  const config = loadOperatorConfig();
+  configCache = { key, config };
+  return config;
 }
 
 function looksLikeTacviewBanner(text: string): boolean {
@@ -291,13 +229,36 @@ function looksLikeTacviewBanner(text: string): boolean {
   );
 }
 
-function toPublicServerList(cfg: OperatorConfig) {
-  return cfg.servers.map(({ password: _secret, ...pub }) => pub);
+function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (IS_PRODUCTION) {
+    // Basemap tiles come from Esri; fonts from Google Fonts. Everything else
+    // is same-origin. Dev mode omits CSP so Vite HMR keeps working.
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data: https://server.arcgisonline.com",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+      ].join('; ')
+    );
+  }
+  next();
 }
 
-async function startServer() {
+async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  app.use(securityHeaders);
   app.use(express.json({ limit: '8kb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -305,28 +266,22 @@ async function startServer() {
   });
 
   app.get('/api/tacview/policy', (_req: Request, res: Response) => {
-    const cfg = loadOperatorConfig();
-    res.json({
-      ...cfg.whitelist,
-      configSource: cfg.configSource,
-    });
+    res.json(toPublicRelayPolicy(getOperatorConfig().whitelist));
   });
 
-  // Read-only preselected server roster + operator whitelist policy from filesystem
+  // Read-only preselected server roster. Endpoints and whitelist patterns are
+  // operator detail and are deliberately not published to browsers.
   app.get('/api/tacview/servers', (_req: Request, res: Response) => {
-    const cfg = loadOperatorConfig();
+    const cfg = getOperatorConfig();
     res.json({
-      servers: toPublicServerList(cfg),
-      policy: {
-        ...cfg.whitelist,
-        configSource: cfg.configSource,
-      },
+      servers: toPublicServerList(cfg.servers),
+      policy: toPublicRelayPolicy(cfg.whitelist),
     });
   });
 
   // Strict serverId-only stream relay: clients cannot pass arbitrary hosts, ports, or credentials
   app.post('/api/tacview/stream', async (req: Request, res: Response) => {
-    const clientIp = getClientIp(req);
+    const clientIp = getClientIp(req.headers['x-forwarded-for'], req.socket.remoteAddress, TRUST_PROXY);
     const rawClientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
     const clientKey =
       rawClientId && /^[a-zA-Z0-9_-]{8,80}$/.test(rawClientId) ? `${clientIp}:${rawClientId}` : '';
@@ -338,32 +293,41 @@ async function startServer() {
     res.on('close', onEarlyAbort);
     req.on('aborted', onEarlyAbort);
 
+    const fail = (status: number, publicError: string, logDetail?: string): void => {
+      if (logDetail) console.warn(`Tacview relay: ${logDetail}`);
+      if (!res.writableEnded && !res.destroyed) {
+        res.status(status).json({ error: publicError });
+      }
+    };
+
+    if (!streamAttemptLimiter.allow(clientIp)) {
+      fail(429, 'Too many telemetry stream attempts from this client. Try again shortly.');
+      return;
+    }
+
     if (req.body?.host !== undefined || req.body?.port !== undefined || req.body?.password !== undefined) {
-      res.status(403).json({
-        error: 'Arbitrary host/port connections are disabled. Select a server defined in config/servers.json.',
-      });
+      fail(
+        403,
+        'Arbitrary host/port connections are disabled. Select a preselected server.'
+      );
       return;
     }
 
     const serverId = typeof req.body?.serverId === 'string' ? req.body.serverId.trim() : '';
     if (!serverId || !/^[a-zA-Z0-9._-]{1,64}$/.test(serverId)) {
-      res.status(400).json({ error: 'A valid preselected serverId is required.' });
+      fail(400, 'A valid preselected serverId is required.');
       return;
     }
 
-    const cfg = loadOperatorConfig();
+    const cfg = getOperatorConfig();
     const targetServer = cfg.servers.find((s) => s.id === serverId);
     if (!targetServer) {
-      res.status(403).json({
-        error: `Server "${serverId}" is not registered in the operator filesystem configuration.`,
-      });
+      fail(403, 'That server is not registered in the operator configuration.');
       return;
     }
 
     if (targetServer.kind !== 'TACVIEW_ACMI' || !targetServer.host) {
-      res.status(400).json({
-        error: `Server "${targetServer.name}" is configured as a local simulation, not a Tacview ACMI socket.`,
-      });
+      fail(400, `Server "${targetServer.name}" is a local simulation, not a Tacview ACMI socket.`);
       return;
     }
 
@@ -373,32 +337,41 @@ async function startServer() {
 
     const allowedPortSet = new Set(cfg.whitelist.allowedPorts);
     if (!Number.isInteger(port) || !allowedPortSet.has(port)) {
-      res.status(403).json({
-        error: `Configured port ${port} for "${targetServer.name}" is not permitted by the operator whitelist.`,
-      });
+      fail(
+        403,
+        `Server "${targetServer.name}" is not permitted by the operator whitelist.`,
+        `configured port ${port} for "${targetServer.name}" is not whitelisted`
+      );
       return;
     }
 
     if (!isHostAndPortWhitelisted(host, port, cfg.whitelist)) {
-      res.status(403).json({
-        error: `Configured server "${host}:${port}" is not permitted by the operator whitelist (${cfg.whitelist.allowedHosts.join(', ')}).`,
-      });
+      fail(
+        403,
+        `Server "${targetServer.name}" is not permitted by the operator whitelist.`,
+        `configured endpoint ${host}:${port} is not whitelisted`
+      );
       return;
     }
 
     // Supersede any previous active stream from the same browser session before checking limits
     if (clientKey) {
-      const prevEntry = activeStreamByClientId.get(clientKey);
-      if (prevEntry) {
-        prevEntry.cleanup();
-      }
+      activeStreamByClientId.get(clientKey)?.cleanup();
     }
 
-    const currentCount = activeStreamsByIp.get(clientIp) ?? 0;
-    if (currentCount >= MAX_STREAMS_PER_IP) {
-      res.status(429).json({ error: 'Too many active telemetry streams from this client.' });
-      return;
-    }
+    const checkStreamCaps = (): boolean => {
+      if ((activeStreamsByIp.get(clientIp) ?? 0) >= MAX_STREAMS_PER_IP) {
+        fail(429, 'Too many active telemetry streams from this client.');
+        return false;
+      }
+      if (activeStreamsTotal >= MAX_STREAMS_TOTAL) {
+        fail(503, 'The relay is at capacity. Try again shortly.');
+        return false;
+      }
+      return true;
+    };
+
+    if (!checkStreamCaps()) return;
 
     const allowPrivate = cfg.whitelist.allowPrivate;
 
@@ -407,7 +380,7 @@ async function startServer() {
     try {
       if (net.isIP(host) !== 0) {
         if (!allowPrivate && isPrivateOrRestrictedIp(host)) {
-          res.status(403).json({ error: 'Connections to private, loopback, or link-local IP addresses are blocked.' });
+          fail(403, 'Connections to private, loopback, or link-local addresses are blocked.');
           return;
         }
         resolvedIp = host;
@@ -415,27 +388,33 @@ async function startServer() {
       } else {
         const records = await dns.lookup(host, { all: true });
         if (records.length === 0) {
-          res.status(502).json({ error: `DNS lookup returned no addresses for ${host}.` });
+          fail(502, `Could not resolve "${targetServer.name}".`, `DNS returned no addresses for ${host}`);
           return;
         }
         if (!allowPrivate) {
           for (const rec of records) {
             if (isPrivateOrRestrictedIp(rec.address)) {
-              res.status(403).json({
-                error: `Host "${host}" resolved to a restricted internal/private IP address.`,
-              });
+              fail(
+                403,
+                `Server "${targetServer.name}" resolved to a restricted internal/private address.`,
+                `${host} resolved to restricted address ${rec.address}`
+              );
               return;
             }
           }
         }
-        resolvedIp = records[0].address;
-        resolvedFamily = records[0].family;
+        // Connect to the validated address, not the hostname, so a second
+        // DNS answer cannot rebind the connection to a private target.
+        resolvedIp = records[0]!.address;
+        resolvedFamily = records[0]!.family;
       }
     } catch (err) {
       if (!clientAborted && !res.writableEnded) {
-        res.status(502).json({
-          error: `Could not resolve host "${host}" (${err instanceof Error ? err.message : 'DNS error'}).`,
-        });
+        fail(
+          502,
+          `Could not resolve "${targetServer.name}".`,
+          `DNS lookup for ${host} failed: ${err instanceof Error ? err.message : 'unknown error'}`
+        );
       }
       return;
     }
@@ -444,24 +423,20 @@ async function startServer() {
       return;
     }
 
-    // Acquire per-IP slot (re-check after async DNS in case concurrent requests arrived)
+    // Acquire stream slots (re-check after async DNS in case concurrent requests arrived)
     if (clientKey) {
-      const prevEntry = activeStreamByClientId.get(clientKey);
-      if (prevEntry) {
-        prevEntry.cleanup();
-      }
+      activeStreamByClientId.get(clientKey)?.cleanup();
     }
-    const countAfterDns = activeStreamsByIp.get(clientIp) ?? 0;
-    if (countAfterDns >= MAX_STREAMS_PER_IP) {
-      res.status(429).json({ error: 'Too many active telemetry streams from this client.' });
-      return;
-    }
-    activeStreamsByIp.set(clientIp, countAfterDns + 1);
+    if (!checkStreamCaps()) return;
+    activeStreamsByIp.set(clientIp, (activeStreamsByIp.get(clientIp) ?? 0) + 1);
+    activeStreamsTotal += 1;
 
     let headersSent = false;
     let verifiedTacview = false;
     let initialBuffer = '';
     let cleanedUp = false;
+    let awaitingDrain = false;
+    const decoder = new StringDecoder('utf8');
 
     const socket = net.createConnection({
       host: resolvedIp,
@@ -485,6 +460,8 @@ async function startServer() {
         const cur = activeStreamsByIp.get(clientIp) ?? 1;
         if (cur <= 1) activeStreamsByIp.delete(clientIp);
         else activeStreamsByIp.set(clientIp, cur - 1);
+        activeStreamsTotal = Math.max(0, activeStreamsTotal - 1);
+        activeStreamEntries.delete(entry);
 
         if (clientKey && activeStreamByClientId.get(clientKey) === entry) {
           activeStreamByClientId.delete(clientKey);
@@ -500,6 +477,7 @@ async function startServer() {
         }
       },
     };
+    activeStreamEntries.add(entry);
 
     if (clientKey) {
       activeStreamByClientId.set(clientKey, entry);
@@ -510,15 +488,39 @@ async function startServer() {
     res.on('close', entry.cleanup);
     req.on('aborted', entry.cleanup);
 
+    // Respect downstream backpressure: pause the upstream socket while the
+    // HTTP response buffer is full instead of buffering without bound.
+    const writeToClient = (payload: string): void => {
+      if (res.writableEnded || res.destroyed) {
+        entry.cleanup();
+        return;
+      }
+      if (!res.write(payload) && !awaitingDrain) {
+        awaitingDrain = true;
+        socket.pause();
+        res.once('drain', () => {
+          awaitingDrain = false;
+          if (!cleanedUp) socket.resume();
+        });
+      }
+    };
+
+    const failStream = (status: number, publicError: string, logDetail?: string): void => {
+      if (logDetail) console.warn(`Tacview relay: ${logDetail}`);
+      if (!headersSent && !res.writableEnded && !res.destroyed) {
+        headersSent = true;
+        res.status(status).json({ error: publicError });
+      }
+      entry.cleanup();
+    };
+
     connectTimer = setTimeout(() => {
       if (!verifiedTacview && !cleanedUp) {
-        if (!headersSent && !res.writableEnded) {
-          headersSent = true;
-          res.status(504).json({
-            error: `Timed out connecting to Tacview endpoint ${host}:${port}.`,
-          });
-        }
-        entry.cleanup();
+        failStream(
+          504,
+          `Timed out connecting to "${targetServer.name}".`,
+          `connect timeout to ${host}:${port}`
+        );
       }
     }, CONNECT_TIMEOUT_MS);
 
@@ -528,25 +530,24 @@ async function startServer() {
         return;
       }
       if (connectTimer) clearTimeout(connectTimer);
-      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nOverlord-GCI\n${safePassword}\0`;
+      const handshake = `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\nLinesman-GCI\n${safePassword}\0`;
       socket.write(handshake);
 
       handshakeTimer = setTimeout(() => {
         if (!verifiedTacview && !cleanedUp) {
-          if (!headersSent && !res.writableEnded) {
-            headersSent = true;
-            res.status(502).json({
-              error: `${host}:${port} did not return a valid Tacview ACMI telemetry stream.`,
-            });
-          }
-          entry.cleanup();
+          failStream(
+            502,
+            `"${targetServer.name}" did not return a valid Tacview ACMI telemetry stream.`,
+            `${host}:${port} sent no recognisable Tacview banner`
+          );
         }
       }, HANDSHAKE_VERIFY_TIMEOUT_MS);
     });
 
     socket.on('data', (chunk: Buffer) => {
       if (cleanedUp) return;
-      const text = chunk.toString('utf8');
+      // StringDecoder holds partial multi-byte sequences across TCP chunks.
+      const text = decoder.write(chunk);
       if (!verifiedTacview) {
         initialBuffer += text;
         if (looksLikeTacviewBanner(initialBuffer)) {
@@ -559,60 +560,61 @@ async function startServer() {
           res.setHeader('Connection', 'keep-alive');
           res.setHeader('X-Accel-Buffering', 'no');
           res.flushHeaders();
-          res.write(`event: acmi\ndata: ${JSON.stringify({ chunk: initialBuffer })}\n\n`);
+          writeToClient(`event: acmi\ndata: ${JSON.stringify({ chunk: initialBuffer })}\n\n`);
           initialBuffer = '';
           keepaliveTimer = setInterval(() => {
-            if (!res.writableEnded && !res.destroyed) {
-              res.write(': keepalive\n\n');
-            }
+            if (!awaitingDrain) writeToClient(': keepalive\n\n');
           }, 20000);
-        } else if (initialBuffer.length > 4096) {
-          if (!headersSent && !res.writableEnded) {
-            headersSent = true;
-            res.status(502).json({
-              error: `${host}:${port} returned an unrecognized protocol banner (expected Tacview ACMI).`,
-            });
-          }
-          entry.cleanup();
+        } else if (initialBuffer.length > MAX_BANNER_BYTES) {
+          failStream(
+            502,
+            `"${targetServer.name}" returned an unrecognized protocol banner (expected Tacview ACMI).`,
+            `${host}:${port} banner exceeded ${MAX_BANNER_BYTES} bytes without matching`
+          );
         }
         return;
       }
 
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: acmi\ndata: ${JSON.stringify({ chunk: text })}\n\n`);
-      } else {
-        entry.cleanup();
+      if (text) {
+        writeToClient(`event: acmi\ndata: ${JSON.stringify({ chunk: text })}\n\n`);
       }
     });
 
     socket.on('error', (err) => {
       if (cleanedUp) return;
       if (!headersSent && !res.writableEnded) {
-        headersSent = true;
-        res.status(502).json({
-          error: `Tacview socket error for ${host}:${port} (${err.message}).`,
-        });
-      } else if (!res.writableEnded && !res.destroyed) {
-        res.write(`event: error\ndata: ${JSON.stringify({ error: err.message })}\n\n`);
+        failStream(
+          502,
+          `Connection to "${targetServer.name}" failed.`,
+          `socket error for ${host}:${port}: ${err.message}`
+        );
+      } else {
+        if (!res.writableEnded && !res.destroyed) {
+          writeToClient(
+            `event: error\ndata: ${JSON.stringify({ error: 'Upstream telemetry connection failed.' })}\n\n`
+          );
+        }
+        entry.cleanup();
       }
-      entry.cleanup();
     });
 
     socket.on('close', () => {
       if (cleanedUp) return;
       if (!headersSent && !res.writableEnded) {
-        headersSent = true;
-        res.status(502).json({
-          error: `Tacview server ${host}:${port} closed the connection before streaming.`,
-        });
+        failStream(
+          502,
+          `"${targetServer.name}" closed the connection before streaming.`,
+          `${host}:${port} closed before banner verification`
+        );
+      } else {
+        entry.cleanup();
       }
-      entry.cleanup();
     });
   });
 
   const httpServer = http.createServer(app);
 
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
@@ -630,9 +632,28 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Overlord GCI server listening on http://0.0.0.0:${PORT}`);
+  httpServer.on('error', (err) => {
+    console.error('Linesman GCI server error:', err);
+    process.exitCode = 1;
+  });
+
+  const shutdown = (signal: string): void => {
+    console.log(`Received ${signal}; closing Linesman GCI server.`);
+    for (const entry of [...activeStreamEntries]) entry.cleanup();
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
+
+  httpServer.listen(PORT, HOST, () => {
+    console.log(
+      `Linesman GCI server listening on http://${HOST}:${PORT} (${IS_PRODUCTION ? 'production' : 'development'})`
+    );
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start Linesman GCI server:', err);
+  process.exit(1);
+});

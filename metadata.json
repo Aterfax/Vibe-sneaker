@@ -1,5 +1,5 @@
 {
-  "name": "Overlord GCI — Tactical Radar & Airspace Scope",
+  "name": "Linesman GCI — Tactical Radar & Airspace Scope",
   "description": "Browser-based Ground-Controlled Intercept (GCI) radar scope and tactical airspace management console with live BRAA vectoring, bullseye navigation, threat rings, and Tacview ACMI playback.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

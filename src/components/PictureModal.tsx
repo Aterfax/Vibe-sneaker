@@ -9,6 +9,8 @@ import {
   formatBearing,
   formatBrevityCall,
 } from '../utils/geo';
+import { clusterPictureGroups } from '../utils/picture';
+import { useModalA11y } from './useModalA11y';
 
 interface PictureModalProps {
   open: boolean;
@@ -28,6 +30,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
   useMagnetic,
 }) => {
   const [copied, setCopied] = useState(false);
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   const pictureReport = useMemo(() => {
     const redAir = tracks.filter((t) => t.coalition === 'RED' && t.domain === 'AIR');
@@ -37,34 +40,41 @@ export const PictureModal: React.FC<PictureModalProps> = ({
 
     if (redAir.length === 0) {
       return {
-        headline: 'All flights, Overlord, picture clear.',
+        headline: 'All flights, Linesman, picture clear.',
         groups: [] as string[],
         flightCalls: [] as string[],
       };
     }
 
+    const clustered = clusterPictureGroups(tracks, bullseye);
     const groupWord =
-      redAir.length === 1
+      clustered.length === 1
         ? 'single group'
-        : redAir.length === 2
+        : clustered.length === 2
         ? 'two groups'
-        : `${redAir.length} groups`;
+        : `${clustered.length} groups`;
 
-    const groups = redAir.map((t, idx) => {
+    const groups = clustered.map((group, idx) => {
       const be = computeBullseye(
         bullseye.lat,
         bullseye.lon,
-        t.lat,
-        t.lon,
+        group.centroidLat,
+        group.centroidLon,
         useMagnetic ? magneticVarDeg : 0
       );
-      const angels = Math.round(t.altitudeFt / 1000);
-      const trackDir = cardinalDirection(t.headingDeg).toLowerCase();
+      const angels = Math.round(group.lead.altitudeFt / 1000);
+      const trackDir = cardinalDirection(group.headingDeg).toLowerCase();
       const label = idx === 0 ? 'Lead group' : `Group ${idx + 1}`;
-      const strength = (t.groupSize ?? 1) > 1 ? `heavy ${t.groupSize}-ship` : 'single';
+      const strength =
+        group.strength > 1 ? `heavy ${group.strength}-ship` : 'single';
+      const altSpread =
+        group.maxAltitudeFt - group.minAltitudeFt >= 2000
+          ? `, stack ${Math.round(group.minAltitudeFt / 1000)}-${Math.round(group.maxAltitudeFt / 1000)} thousand`
+          : '';
+      const callsigns = group.members.map((m) => m.callsign).join(', ');
       return `${label}, Bullseye ${formatBearing(be.bearingDeg)} / ${Math.round(
         be.rangeNm
-      )}, ${angels} thousand, track ${trackDir}, ${strength} (${t.callsign})`;
+      )}, ${angels} thousand${altSpread}, track ${trackDir}, ${strength} (${callsigns})`;
     });
 
     const flightCalls = blueCap.map((blue) => {
@@ -82,7 +92,7 @@ export const PictureModal: React.FC<PictureModalProps> = ({
     });
 
     return {
-      headline: `All flights, Overlord, picture: ${groupWord}.`,
+      headline: `All flights, Linesman, picture: ${groupWord}.`,
       groups,
       flightCalls,
     };
@@ -107,12 +117,12 @@ export const PictureModal: React.FC<PictureModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-      <div className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Tactical picture call" tabIndex={-1} className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden outline-none">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Radio className="w-4 h-4 text-cyan-500" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-              Overlord Tactical Picture Call
+              Linesman Tactical Picture Call
             </h2>
           </div>
           <button

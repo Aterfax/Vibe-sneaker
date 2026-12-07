@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Lock, RadioTower, Server, ShieldCheck, X } from 'lucide-react';
 import { RelayPolicy, TargetServerProfile, TheaterData } from '../types/gci';
+import { useModalA11y } from './useModalA11y';
 
 interface ServerManagerModalProps {
   open: boolean;
@@ -22,12 +23,13 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
   onSelectServer,
 }) => {
   const [modalTab, setModalTab] = useState<'SERVERS' | 'WHITELIST'>('SERVERS');
+  const dialogRef = useModalA11y<HTMLDivElement>(open, onClose);
 
   if (!open) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4">
-      <div className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden">
+      <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Operator server roster and whitelist policy" tabIndex={-1} className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shadow-xl overflow-hidden outline-none">
         <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-cyan-500" />
@@ -79,11 +81,9 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
               <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
                 <Lock className="w-4 h-4 text-cyan-500 shrink-0 mt-0.5" />
                 <div>
-                  Target servers are preselected by the server operator in{' '}
-                  <span className="font-mono text-slate-900 dark:text-slate-100">
-                    {relayPolicy?.configSource || 'config/servers.json'}
-                  </span>
-                  . Arbitrary browser-entered endpoints are disabled.
+                  Target servers are preselected by the server operator. Endpoint
+                  addresses stay on the server; arbitrary browser-entered
+                  endpoints are disabled.
                 </div>
               </div>
 
@@ -98,7 +98,7 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                     const endpointDisplay =
                       srv.kind === 'LOCAL_SIM'
                         ? 'Client-side browser radar simulation'
-                        : `tacview://${srv.host ?? 'operator-managed'}:${srv.port ?? 42674}`;
+                        : 'Operator-managed Tacview ACMI endpoint';
 
                     return (
                       <div
@@ -177,28 +177,12 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                   <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-400">
                     <div>
                       <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Config Source:{' '}
-                      </span>
-                      <span className="font-mono text-slate-900 dark:text-slate-100">
-                        {relayPolicy.configSource || 'config/servers.json'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Allowed Host Patterns:{' '}
+                        Whitelist Mode:{' '}
                       </span>
                       <span className="font-mono">
-                        {relayPolicy.mode === 'open'
-                          ? 'Any verified public host'
-                          : relayPolicy.allowedHosts.join(', ')}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="font-medium text-slate-800 dark:text-slate-200">
-                        Allowed Ports:{' '}
-                      </span>
-                      <span className="font-mono tabular-nums">
-                        {relayPolicy.allowedPorts.join(', ')}
+                        {relayPolicy.mode === 'strict'
+                          ? 'Strict (operator-approved endpoints only)'
+                          : 'Open (any verified public host)'}
                       </span>
                     </div>
                     <div>
@@ -210,8 +194,10 @@ export const ServerManagerModal: React.FC<ServerManagerModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200 dark:border-slate-800">
-                      This whitelist is controlled exclusively by the server operator on the host filesystem (and optional{' '}
-                      <span className="font-mono">TACVIEW_*</span> environment overrides). Browser clients cannot modify whitelist rules or dial arbitrary targets.
+                      Endpoint addresses and whitelist patterns are operator
+                      configuration and are not published to browsers. Browser
+                      clients cannot modify whitelist rules or dial arbitrary
+                      targets.
                     </p>
                   </div>
                 ) : (

@@ -133,7 +133,7 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   const maxChartAlt = 45000;
 
   return (
-    <aside className="hidden lg:flex w-72 xl:w-[340px] h-full flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-y-auto">
+    <aside className="flex w-72 xl:w-[340px] max-w-[85vw] h-full flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0 overflow-y-auto">
       {/* Section 1: Selected Contact Telemetry */}
       <div className="p-3.5 border-b border-slate-200 dark:border-slate-800">
         {selectedTrack ? (
@@ -439,8 +439,10 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     <div>
                       Vc {braa.closureKt !== null ? `${braa.closureKt > 0 ? '+' : ''}${braa.closureKt} kt` : '—'}
                     </div>
-                    {braa.interceptHeadingDeg !== null && (
+                    {braa.interceptHeadingDeg !== null ? (
                       <div>CUT {formatBearing(braa.interceptHeadingDeg)}°</div>
+                    ) : (
+                      fromT && <div className="text-rose-500 font-semibold">NO INTERCEPT</div>
                     )}
                     {braa.ttgSeconds !== null && (
                       <div>TTG {formatDuration(braa.ttgSeconds)}</div>

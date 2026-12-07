@@ -9,6 +9,12 @@ export function normalizeAngle(deg: number): number {
   return res < 0 ? res + 360 : res;
 }
 
+/** Normalise a longitude to [-180, 180). */
+export function normalizeLongitude(lon: number): number {
+  const res = ((lon + 180) % 360 + 360) % 360;
+  return res - 180;
+}
+
 export function shortestAngleDiff(fromDeg: number, toDeg: number): number {
   let diff = normalizeAngle(toDeg) - normalizeAngle(fromDeg);
   if (diff > 180) diff -= 360;
@@ -65,7 +71,7 @@ export function destinationPoint(
 
   return {
     lat: phi2 * RAD_TO_DEG,
-    lon: lambda2 * RAD_TO_DEG,
+    lon: normalizeLongitude(lambda2 * RAD_TO_DEG),
   };
 }
 
@@ -112,68 +118,87 @@ export function computeBraa(
   const altitudeFt = targetTrack ? targetTrack.altitudeFt : 0;
   const angels = Math.round(altitudeFt / 1000);
 
-  if (!targetTrack || targetTrack.speedKt < 15) {
-    return {
-      bearingTrueDeg,
-      bearingMagDeg,
-      rangeNm,
-      altitudeFt,
-      angels,
-      aspectLabel: 'STATIC',
-      aspectAngleDeg: 0,
-      closureKt: sourceTrack ? sourceTrack.speedKt : null,
-      interceptHeadingDeg: normalizeAngle(bearingTrueDeg - magVarDeg),
-      ttgSeconds:
-        sourceTrack && sourceTrack.speedKt > 20
-          ? Math.round((rangeNm / sourceTrack.speedKt) * 3600)
-          : null,
-      trackDirCardinal: 'STATIONARY',
-    };
+  const targetSpeedKt = targetTrack ? targetTrack.speedKt : 0;
+  const isStatic = !targetTrack || targetSpeedKt < 15;
+
+  // Aspect angle: off-nose angle of the target relative to the line of
+  // sight (0 = nose directly at us = HOT, 180 = tail directly at us = DRAG).
+  let aspectLabel: BraaTelemetry['aspectLabel'] = 'STATIC';
+  let aspectAngleDeg = 0;
+  if (!isStatic && targetTrack) {
+    const targetToSourceBrg = normalizeAngle(bearingTrueDeg + 180);
+    const offNose = Math.abs(shortestAngleDiff(targetTrack.headingDeg, targetToSourceBrg));
+    aspectAngleDeg = Math.round(offNose);
+    if (offNose <= 35) aspectLabel = 'HOT';
+    else if (offNose <= 75) aspectLabel = 'FLANKING';
+    else if (offNose <= 115) aspectLabel = 'BEAM';
+    else aspectLabel = 'DRAG';
   }
 
-  // Aspect angle: angle between target's tail/nose vector and line-of-sight from source
-  // Target-to-source bearing:
-  const targetToSourceBrg = normalizeAngle(bearingTrueDeg + 180);
-  // Off-nose angle (0 = nose directly at us = HOT, 180 = tail directly at us = DRAG)
-  const offNose = Math.abs(shortestAngleDiff(targetTrack.headingDeg, targetToSourceBrg));
-
-  let aspectLabel: BraaTelemetry['aspectLabel'] = 'BEAM';
-  if (offNose <= 35) aspectLabel = 'HOT';
-  else if (offNose <= 75) aspectLabel = 'FLANKING';
-  else if (offNose <= 115) aspectLabel = 'BEAM';
-  else aspectLabel = 'DRAG';
-
-  // Closure rate Vc
-  let closureKt: number | null = null;
-  let interceptHeadingDeg: number | null = bearingMagDeg;
-  let ttgSeconds: number | null = null;
-
-  const tgtVx = targetTrack.speedKt * Math.sin(targetTrack.headingDeg * DEG_TO_RAD);
-  const tgtVy = targetTrack.speedKt * Math.cos(targetTrack.headingDeg * DEG_TO_RAD);
+  // Local tangent-plane vectors: x east, y north, speeds in knots.
   const losUx = Math.sin(bearingTrueDeg * DEG_TO_RAD);
   const losUy = Math.cos(bearingTrueDeg * DEG_TO_RAD);
+  const tgtVx = targetTrack
+    ? targetSpeedKt * Math.sin(targetTrack.headingDeg * DEG_TO_RAD)
+    : 0;
+  const tgtVy = targetTrack
+    ? targetSpeedKt * Math.cos(targetTrack.headingDeg * DEG_TO_RAD)
+    : 0;
+
+  let closureKt: number | null = null;
+  let interceptHeadingDeg: number | null = null;
+  let interceptPossible = false;
+  let ttgSeconds: number | null = null;
 
   if (sourceTrack) {
     const srcVx = sourceTrack.speedKt * Math.sin(sourceTrack.headingDeg * DEG_TO_RAD);
     const srcVy = sourceTrack.speedKt * Math.cos(sourceTrack.headingDeg * DEG_TO_RAD);
-    const relVx = srcVx - tgtVx;
-    const relVy = srcVy - tgtVy;
-    closureKt = Math.round(relVx * losUx + relVy * losUy);
+    // Closure is the rate the range is shrinking on current headings. For a
+    // static target that is the source velocity component toward it, which
+    // is negative when the source is heading away.
+    closureKt = Math.round((srcVx - tgtVx) * losUx + (srcVy - tgtVy) * losUy);
 
-    // Lead pursuit intercept heading calculation
-    const vOwn = Math.max(sourceTrack.speedKt, 250);
-    const tgtCross =
-      targetTrack.speedKt *
-      Math.sin((targetTrack.headingDeg - bearingTrueDeg) * DEG_TO_RAD);
-    const sinLead = Math.max(-0.92, Math.min(0.92, tgtCross / vOwn));
-    const leadAngle = Math.asin(sinLead) * RAD_TO_DEG;
-    interceptHeadingDeg = normalizeAngle(bearingTrueDeg + leadAngle - magVarDeg);
-
-    if (closureKt > 25) {
-      ttgSeconds = Math.round((rangeNm / closureKt) * 3600);
+    // Constant-velocity intercept: solve |r + vt*t| = vOwn*t for t (hours),
+    // where r is the current relative position in NM. No positive root
+    // means the target cannot be intercepted at source speed (crossing too
+    // fast, or dragging away faster than the source) — report that instead
+    // of clamping a lead angle into a fictitious heading.
+    const vOwn = sourceTrack.speedKt;
+    if (rangeNm < 0.01) {
+      interceptPossible = true;
+      interceptHeadingDeg = bearingMagDeg;
+      ttgSeconds = 0;
+    } else if (vOwn > 20) {
+      const rx = rangeNm * losUx;
+      const ry = rangeNm * losUy;
+      const a = tgtVx * tgtVx + tgtVy * tgtVy - vOwn * vOwn;
+      const b = 2 * (rx * tgtVx + ry * tgtVy);
+      const c = rangeNm * rangeNm;
+      let tHours: number | null = null;
+      if (Math.abs(a) < 1e-9) {
+        if (b < 0) tHours = -c / b;
+      } else {
+        const disc = b * b - 4 * a * c;
+        if (disc >= 0) {
+          const sqrtDisc = Math.sqrt(disc);
+          const roots = [(-b - sqrtDisc) / (2 * a), (-b + sqrtDisc) / (2 * a)]
+            .filter((t) => t > 0)
+            .sort((x, y) => x - y);
+          tHours = roots[0] ?? null;
+        }
+      }
+      if (tHours !== null && Number.isFinite(tHours)) {
+        interceptPossible = true;
+        const aimX = rx + tgtVx * tHours;
+        const aimY = ry + tgtVy * tHours;
+        interceptHeadingDeg = normalizeAngle(
+          Math.atan2(aimX, aimY) * RAD_TO_DEG - magVarDeg
+        );
+        ttgSeconds = Math.round(tHours * 3600);
+      }
     }
   } else {
-    // Pure target aspect closure component
+    // No source track: closure is the target component toward the point.
     closureKt = Math.round(-(tgtVx * losUx + tgtVy * losUy));
   }
 
@@ -184,11 +209,14 @@ export function computeBraa(
     altitudeFt,
     angels,
     aspectLabel,
-    aspectAngleDeg: Math.round(offNose),
+    aspectAngleDeg,
     closureKt,
     interceptHeadingDeg,
+    interceptPossible,
     ttgSeconds,
-    trackDirCardinal: cardinalDirection(targetTrack.headingDeg),
+    trackDirCardinal: isStatic
+      ? 'STATIONARY'
+      : cardinalDirection(targetTrack?.headingDeg ?? 0),
   };
 }
 
@@ -246,7 +274,7 @@ export function formatBrevityCall(
       ? `drag ${braa.trackDirCardinal.toLowerCase()}`
       : `${braa.aspectLabel.toLowerCase()} ${braa.trackDirCardinal.toLowerCase()}`;
   const groupStr = (target.groupSize ?? 1) > 1 ? `heavy ${target.groupSize} ship` : 'single';
-  return `${friendlyCallsign}, Overlord, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.callsign})`;
+  return `${friendlyCallsign}, Linesman, BRAA ${brg} / ${rng}, ${altCall}, ${aspectCall}, ${groupStr} (${target.callsign})`;
 }
 
 export function getWatchZoneRectCorners(
@@ -281,18 +309,24 @@ export function isPointInWatchZone(wz: WatchZone, lat: number, lon: number): boo
   return dist <= wz.radiusNm;
 }
 
+function degreesMinutes(absValue: number): { deg: number; min: string } {
+  // Round total minutes first so 41.9999999 carries into degrees instead of
+  // formatting as the invalid 41°60.00'.
+  const totalMinutes = Math.round(absValue * 60 * 100) / 100;
+  const deg = Math.floor(totalMinutes / 60);
+  const min = totalMinutes - deg * 60;
+  return { deg, min: min.toFixed(2).padStart(5, '0') };
+}
+
 export function formatCoords(lat: number, lon: number): string {
   const latHem = lat >= 0 ? 'N' : 'S';
-  const lonHem = lon >= 0 ? 'E' : 'W';
-  const absLat = Math.abs(lat);
-  const absLon = Math.abs(lon);
-  const latDeg = Math.floor(absLat);
-  const latMin = ((absLat - latDeg) * 60).toFixed(2).padStart(5, '0');
-  const lonDeg = Math.floor(absLon);
-  const lonMin = ((absLon - lonDeg) * 60).toFixed(2).padStart(5, '0');
-  return `${latHem}${latDeg.toString().padStart(2, '0')}°${latMin}' ${lonHem}${lonDeg
+  const normalizedLon = normalizeLongitude(lon);
+  const lonHem = normalizedLon >= 0 ? 'E' : 'W';
+  const latDm = degreesMinutes(Math.min(90, Math.abs(lat)));
+  const lonDm = degreesMinutes(Math.abs(normalizedLon));
+  return `${latHem}${latDm.deg.toString().padStart(2, '0')}°${latDm.min}' ${lonHem}${lonDm.deg
     .toString()
-    .padStart(3, '0')}°${lonMin}'`;
+    .padStart(3, '0')}°${lonDm.min}'`;
 }
 
 export function formatDuration(seconds: number): string {

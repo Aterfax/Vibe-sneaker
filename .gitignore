@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+# Operator server configs that may contain Tacview passwords
+config/*.local.json
+
+# Playwright artifacts
+test-results/
+playwright-report/
