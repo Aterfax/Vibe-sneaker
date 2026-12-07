@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+dist
+test-results
+playwright-report
+coverage
+
+# Local secrets / operator config must never enter the image.
+.env
+.env.*
+!.env.example
+config/*.local.json

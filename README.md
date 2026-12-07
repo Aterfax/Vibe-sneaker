@@ -35,6 +35,32 @@ NODE_ENV=production npm start
 `HOST` and `PORT` environment variables control the listen address
 (defaults `0.0.0.0:3000`). See `.env.example` for all settings.
 
+## Container image
+
+CI publishes a multi-arch (`linux/amd64`, `linux/arm64`) image to GitHub
+Container Registry on every push to `main` and on version tags. Just run it:
+
+```sh
+docker run --rm -p 3000:3000 ghcr.io/aterfax/linesman-gci:latest
+# or: podman run --rm -p 3000:3000 ghcr.io/aterfax/linesman-gci:latest
+```
+
+Then open <http://localhost:3000>. Tags: `latest` (main), `main`,
+`sha-<short>` per commit, and semver tags for releases.
+
+Configuration is via environment variables (see `.env.example`), e.g.
+`-e TRUST_PROXY=true` behind a trusted reverse proxy. To use a custom server
+roster, mount it into the container and point `TACVIEW_CONFIG_PATH` at it:
+
+```sh
+docker run --rm -p 3000:3000 \
+  -v "$PWD/servers.local.json:/app/config/servers.local.json:ro" \
+  -e TACVIEW_CONFIG_PATH=config/servers.local.json \
+  ghcr.io/aterfax/linesman-gci:latest
+```
+
+Build locally with `docker build -t linesman-gci .` (or `podman build`).
+
 ## Checks
 
 ```sh
