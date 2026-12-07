@@ -55,6 +55,15 @@ export interface TrackRadiusConfig {
   threatRadiusNm?: number;
 }
 
+/** Named tag set with default WR/TR radii applied to tagged tracks. */
+export interface TagProfile {
+  id: string;
+  name: string;
+  tags: string[];
+  warningRadiusNm?: number;
+  threatRadiusNm?: number;
+}
+
 export interface TrackProximityAlert {
   id: string;
   protectedTrackId: string;

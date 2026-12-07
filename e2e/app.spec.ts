@@ -140,6 +140,30 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByText(/Kola/)).toBeVisible();
   });
 
+  test('tagging a track applies profile rings and @tag search finds it', async ({ page }) => {
+    await gotoLocalSim(page);
+    // Create a CAP profile in the Layers tab.
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await page.getByLabel('Profile name').fill('CAP');
+    await page.getByLabel('Profile tags').fill('cap');
+    await page.getByLabel('Profile warning radius NM').fill('40');
+    await page.getByLabel('Profile threat radius NM').fill('20');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(page.getByText('@cap · WR 40 · TR 20')).toBeVisible();
+    // Tag the selected track in the inspector.
+    await page.getByLabel('Add tag').fill('cap');
+    await page.getByLabel('Add tag').press('Enter');
+    await expect(page.getByText('Profile rings: WR 40 NM TR 20 NM')).toBeVisible();
+    // @tag search filters the track list to the tagged track.
+    await page.getByRole('button', { name: /Contacts/ }).click();
+    await page.getByPlaceholder(/Filter unit/).fill('@cap');
+    await expect(page.getByText(/Viper 1-1/).first()).toBeVisible();
+    // Tags and profiles survive reload.
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await expect(page.getByText('Profile rings: WR 40 NM TR 20 NM')).toBeVisible();
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();

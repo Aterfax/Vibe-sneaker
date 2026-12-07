@@ -32,6 +32,13 @@ import {
 } from '../src/utils/coords.ts';
 import { sanitizeSettings } from '../src/utils/operatorState.ts';
 import { THEATERS } from '../src/data/theaters/index.ts';
+import {
+  effectiveRadii,
+  matchesTagSearch,
+  normalizeTags,
+  profileRadiiForTags,
+  tagSearchQuery,
+} from '../src/utils/profiles.ts';
 import type { RadarTrack } from '../src/types/gci.ts';
 
 function makeTrack(overrides: Partial<RadarTrack>): RadarTrack {
@@ -367,5 +374,48 @@ describe('theatre support', () => {
         assert.ok(Math.abs(ab.lon - t.centerLon) < 20, `${t.id}/${ab.name} lon near centre`);
       }
     }
+  });
+});
+
+describe('tags and profiles', () => {
+  const profiles = [
+    { id: 'p1', name: 'CAP', tags: ['cap'], warningRadiusNm: 40, threatRadiusNm: 20 },
+    { id: 'p2', name: 'Tanker', tags: ['tanker', 'cap'], warningRadiusNm: 60 },
+  ];
+
+  test('profile radii resolve by tag, first match per radius', () => {
+    assert.deepEqual(profileRadiiForTags(['cap'], profiles), {
+      warningRadiusNm: 40,
+      threatRadiusNm: 20,
+    });
+    assert.deepEqual(profileRadiiForTags(['tanker'], profiles), { warningRadiusNm: 60 });
+    assert.deepEqual(profileRadiiForTags(['unknown'], profiles), {});
+    assert.deepEqual(profileRadiiForTags([], profiles), {});
+  });
+
+  test('manual radii override profile per radius', () => {
+    assert.deepEqual(effectiveRadii({ warningRadiusNm: 10 }, ['cap'], profiles), {
+      warningRadiusNm: 10,
+      threatRadiusNm: 20,
+    });
+    assert.deepEqual(effectiveRadii(undefined, ['cap'], profiles), {
+      warningRadiusNm: 40,
+      threatRadiusNm: 20,
+    });
+    assert.deepEqual(effectiveRadii({ threatRadiusNm: 5 }, [], profiles), {
+      threatRadiusNm: 5,
+    });
+  });
+
+  test('tag normalisation and @tag search', () => {
+    assert.deepEqual(normalizeTags([' CAP ', 'cap', 'Escort Flight', '']), [
+      'cap',
+      'escort-flight',
+    ]);
+    assert.equal(tagSearchQuery('@CAP'), 'cap');
+    assert.equal(tagSearchQuery('viper'), null);
+    assert.equal(tagSearchQuery('@'), null);
+    assert.ok(matchesTagSearch(['cap'], 'cap'));
+    assert.ok(!matchesTagSearch(['tanker'], 'cap'));
   });
 });

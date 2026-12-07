@@ -1,9 +1,11 @@
 import {
   RadarTrack,
   ScopeSettings,
+  TagProfile,
   TrackRadiusConfig,
   WatchZone,
 } from '../types/gci';
+import { normalizeTags } from './profiles';
 
 /**
  * Durable operator state: scope settings, watch zones and WR/TR rings kept
@@ -17,6 +19,8 @@ export interface OperatorState {
   settings: ScopeSettings;
   watchZonesByTheater: Record<string, WatchZone[]>;
   trackRadiiByTheater: Record<string, Record<string, TrackRadiusConfig>>;
+  trackTagsByTheater: Record<string, Record<string, string[]>>;
+  profiles: TagProfile[];
   watchedIds: string[];
 }
 
@@ -26,6 +30,9 @@ export const OPERATOR_STATE_STORAGE_KEY = 'overlord_gci_operator_state_v1';
 const MAX_WATCHED_IDS = 2000;
 const MAX_ZONES_PER_THEATER = 200;
 const MAX_RADII_PER_THEATER = 2000;
+const MAX_TAGGED_TRACKS_PER_THEATER = 2000;
+const MAX_TAGS_PER_TRACK = 20;
+const MAX_PROFILES = 50;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -167,12 +174,63 @@ function sanitizeRadiiByTheater(
   return out;
 }
 
+function sanitizeTagsByTheater(
+  raw: unknown
+): Record<string, Record<string, string[]>> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, Record<string, string[]>> = {};
+  for (const [theaterId, byTrack] of Object.entries(raw)) {
+    if (!isRecord(byTrack)) continue;
+    const clean: Record<string, string[]> = {};
+    for (const [trackId, tags] of Object.entries(byTrack).slice(
+      0,
+      MAX_TAGGED_TRACKS_PER_THEATER
+    )) {
+      if (!Array.isArray(tags)) continue;
+      const normalized = normalizeTags(
+        tags.filter((t): t is string => typeof t === 'string')
+      ).slice(0, MAX_TAGS_PER_TRACK);
+      if (normalized.length > 0) clean[trackId.slice(0, 80)] = normalized;
+    }
+    out[theaterId.slice(0, 80)] = clean;
+  }
+  return out;
+}
+
+function sanitizeProfiles(raw: unknown): TagProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TagProfile[] = [];
+  for (const item of raw.slice(0, MAX_PROFILES)) {
+    if (!isRecord(item)) continue;
+    if (typeof item.id !== 'string' || !item.id) continue;
+    if (typeof item.name !== 'string' || !item.name.trim()) continue;
+    const tags = Array.isArray(item.tags)
+      ? normalizeTags(item.tags.filter((t): t is string => typeof t === 'string')).slice(
+          0,
+          MAX_TAGS_PER_TRACK
+        )
+      : [];
+    const warning = finiteNumber(item.warningRadiusNm, 0, 0, 500);
+    const threat = finiteNumber(item.threatRadiusNm, 0, 0, 500);
+    out.push({
+      id: item.id.slice(0, 80),
+      name: item.name.trim().slice(0, 60),
+      tags,
+      ...(warning > 0 ? { warningRadiusNm: warning } : {}),
+      ...(threat > 0 ? { threatRadiusNm: threat } : {}),
+    });
+  }
+  return out;
+}
+
 export function emptyOperatorState(defaults: ScopeSettings): OperatorState {
   return {
     restored: false,
     settings: { ...defaults },
     watchZonesByTheater: {},
     trackRadiiByTheater: {},
+    trackTagsByTheater: {},
+    profiles: [],
     watchedIds: [],
   };
 }
@@ -193,6 +251,8 @@ export function loadOperatorState(
       settings: sanitizeSettings(parsed.settings, defaults),
       watchZonesByTheater: sanitizeZonesByTheater(parsed.watchZonesByTheater),
       trackRadiiByTheater: sanitizeRadiiByTheater(parsed.trackRadiiByTheater),
+      trackTagsByTheater: sanitizeTagsByTheater(parsed.trackTagsByTheater),
+      profiles: sanitizeProfiles(parsed.profiles),
       watchedIds: Array.isArray(parsed.watchedIds)
         ? parsed.watchedIds
             .filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -219,6 +279,8 @@ export function serializeOperatorState(state: OperatorState): string {
     settings: state.settings,
     watchZonesByTheater: zones,
     trackRadiiByTheater: state.trackRadiiByTheater,
+    trackTagsByTheater: state.trackTagsByTheater,
+    profiles: state.profiles.slice(0, MAX_PROFILES),
     watchedIds: state.watchedIds.slice(0, MAX_WATCHED_IDS),
   });
 }

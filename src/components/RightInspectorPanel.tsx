@@ -15,6 +15,7 @@ import {
   TacticalEvent,
   TrackProximityAlert,
   TrackRadiusConfig,
+  TagProfile,
 } from '../types/gci';
 import {
   computeBraa,
@@ -28,6 +29,7 @@ import {
   formatSpeed,
 } from '../utils/geo';
 import { formatCoordinates, formatDDM, formatDMS, formatMGRS } from '../utils/coords';
+import { normalizeTag, profileRadiiForTags } from '../utils/profiles';
 
 interface RightInspectorPanelProps {
   tracks: RadarTrack[];
@@ -44,6 +46,10 @@ interface RightInspectorPanelProps {
   onClearEvents: () => void;
   onSelectTrack: (id: string) => void;
   onUpdateTrackRadii: (trackId: string, radii: TrackRadiusConfig) => void;
+  selectedTrackTags: string[];
+  profiles: TagProfile[];
+  manualRadii?: TrackRadiusConfig;
+  onSetTrackTags: (trackId: string, tags: string[]) => void;
 }
 
 export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
@@ -61,8 +67,13 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   onClearEvents,
   onSelectTrack,
   onUpdateTrackRadii,
+  selectedTrackTags,
+  profiles,
+  manualRadii,
+  onSetTrackTags,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [tagInput, setTagInput] = useState('');
 
   const copyText = (id: string, text: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -257,13 +268,70 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               )}
             </div>
 
+            {/* Entity tags (drive tag-profile radii; search with @tag) */}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                Tags
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {selectedTrackTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 border border-cyan-200 dark:border-cyan-800 text-[11px] font-mono text-cyan-700 dark:text-cyan-300"
+                  >
+                    @{tag}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetTrackTags(
+                          selectedTrack.id,
+                          selectedTrackTags.filter((t) => t !== tag)
+                        )
+                      }
+                      aria-label={`Remove tag ${tag}`}
+                      className="text-cyan-400 hover:text-rose-500"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                <input
+                  value={tagInput}
+                  onChange={(e) => setTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      const tag = normalizeTag(tagInput);
+                      if (tag) onSetTrackTags(selectedTrack.id, [...selectedTrackTags, tag]);
+                      setTagInput('');
+                    }
+                  }}
+                  placeholder="add tag + Enter"
+                  aria-label="Add tag"
+                  className="w-28 px-1.5 py-0.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+              {(() => {
+                const fromProfile = profileRadiiForTags(selectedTrackTags, profiles);
+                if (!fromProfile.warningRadiusNm && !fromProfile.threatRadiusNm) return null;
+                return (
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    Profile rings:
+                    {fromProfile.warningRadiusNm ? ` WR ${fromProfile.warningRadiusNm} NM` : ''}
+                    {fromProfile.threatRadiusNm ? ` TR ${fromProfile.threatRadiusNm} NM` : ''}
+                    {' '}(manual rings below override)
+                  </div>
+                );
+              })()}
+            </div>
+
             {/* Per-Track Warning / Threat Rings (WR / TR) */}
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                   Proximity Rings (WR / TR)
                 </span>
-                {(selectedTrack.warningRadiusNm || selectedTrack.threatRadiusNm) && (
+                {(manualRadii?.warningRadiusNm || manualRadii?.threatRadiusNm) && (
                   <button
                     type="button"
                     onClick={() =>
@@ -288,13 +356,13 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     min={0}
                     max={300}
                     step={1}
-                    value={selectedTrack.warningRadiusNm ?? ''}
+                    value={manualRadii?.warningRadiusNm ?? ''}
                     placeholder="0"
                     onChange={(e) => {
                       const val = parseFloat(e.target.value);
                       onUpdateTrackRadii(selectedTrack.id, {
                         warningRadiusNm: Number.isFinite(val) && val > 0 ? Math.min(300, val) : undefined,
-                        threatRadiusNm: selectedTrack.threatRadiusNm,
+                        threatRadiusNm: manualRadii?.threatRadiusNm,
                       });
                     }}
                     className="w-full px-2 py-1 text-xs font-mono rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
@@ -309,12 +377,12 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     min={0}
                     max={300}
                     step={1}
-                    value={selectedTrack.threatRadiusNm ?? ''}
+                    value={manualRadii?.threatRadiusNm ?? ''}
                     placeholder="0"
                     onChange={(e) => {
                       const val = parseFloat(e.target.value);
                       onUpdateTrackRadii(selectedTrack.id, {
-                        warningRadiusNm: selectedTrack.warningRadiusNm,
+                        warningRadiusNm: manualRadii?.warningRadiusNm,
                         threatRadiusNm: Number.isFinite(val) && val > 0 ? Math.min(300, val) : undefined,
                       });
                     }}
