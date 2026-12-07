@@ -3,7 +3,8 @@
     "mode": "strict",
     "allowedHosts": [
       "*.hoggitworld.com",
-      "atwar.online"
+      "atwar.online",
+      "*.victorromeosierra.com"
     ],
     "allowedPorts": [
       42674,
@@ -34,6 +35,15 @@
       "port": 42674,
       "theaterId": "caucasus",
       "notes": "Tacview ACMI endpoint · Hoggit Training"
+    },
+    {
+      "id": "srv-vrs",
+      "name": "Victor Romeo Sierra (VRS)",
+      "kind": "TACVIEW_ACMI",
+      "host": "server.victorromeosierra.com",
+      "port": 42674,
+      "theaterId": "syria",
+      "notes": "Tacview ACMI endpoint · Dynamic PvE campaign, Syria"
     },
     {
       "id": "srv-local-sim",

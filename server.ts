@@ -47,7 +47,7 @@ const STREAM_ATTEMPTS_PER_MINUTE = parseBoundedInt(
   1,
   100000
 );
-const DEFAULT_ALLOWED_HOSTS = ['*.hoggitworld.com', 'atwar.online'];
+const DEFAULT_ALLOWED_HOSTS = ['*.hoggitworld.com', 'atwar.online', '*.victorromeosierra.com'];
 const DEFAULT_ALLOWED_PORTS = [42674, 42675, 42676, 42677, 42678, 42679, 42680];
 const CONNECT_TIMEOUT_MS = 7000;
 const HANDSHAKE_VERIFY_TIMEOUT_MS = 6000;
