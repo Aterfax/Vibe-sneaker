@@ -183,3 +183,55 @@ test('static source key is value-stable and changes on real edits', () => {
     staticSourceKey({ ...base, watchZones: [{ ...zone, breachedIds: ['x'] }] })
   );
 });
+
+import {
+  chevronTriangles,
+  displayAltitudeM,
+  nearestPick,
+  ringSegments,
+  stalkVisible,
+} from '../src/utils/maplibre3d';
+
+test('display altitude: true MSL, DEM-error clamp only within band', () => {
+  // FL250 over 500 m terrain: untouched.
+  assert.equal(displayAltitudeM(25000, 500), 25000 * 0.3048);
+  // 30 m below DEM (DCS/DEM mismatch on a mountain airfield): clamp.
+  const terrain = 1500;
+  const slightlyBelowFt = (terrain - 30) / 0.3048;
+  assert.equal(displayAltitudeM(slightlyBelowFt, terrain), terrain);
+  // 300 m below DEM: true altitude kept (canyon geometry / bad data),
+  // depth testing hides it behind terrain as it should.
+  const wellBelowFt = (terrain - 300) / 0.3048;
+  assert.ok(Math.abs(displayAltitudeM(wellBelowFt, terrain) - (terrain - 300)) < 0.01);
+  // No DEM yet: true altitude.
+  assert.equal(displayAltitudeM(1000, null), 304.8);
+});
+
+test('stalk visibility threshold is AGL-based', () => {
+  assert.equal(stalkVisible(500, 400), true); // 100 m AGL
+  assert.equal(stalkVisible(420, 400), false); // 20 m AGL: clutter
+  assert.equal(stalkVisible(400, 400), false); // on terrain
+  assert.equal(stalkVisible(100, null), true); // no DEM: assume sea level
+  assert.equal(stalkVisible(10, null), false);
+});
+
+test('chevron geometry points forward with tail notch', () => {
+  const tris = chevronTriangles(15);
+  assert.equal(tris.length, 6);
+  const ys = tris.map(([, y]) => y);
+  assert.equal(Math.max(...ys), 15); // nose furthest forward
+  assert.ok(tris.some(([x, y]) => x === 0 && y === -4.5)); // notch
+  const ring = ringSegments(20, 28);
+  assert.equal(ring.length, 56);
+  for (const [x, y] of ring) assert.ok(Math.abs(Math.hypot(x, y) - 20) < 1e-9);
+});
+
+test('nearest pick respects radius and chooses closest', () => {
+  const pts = [
+    { id: 'a', x: 100, y: 100 },
+    { id: 'b', x: 110, y: 100 },
+  ];
+  assert.equal(nearestPick(pts, { x: 108, y: 100 }, 20)?.id, 'b');
+  assert.equal(nearestPick(pts, { x: 200, y: 200 }, 20), null);
+  assert.equal(nearestPick([], { x: 0, y: 0 }, 20), null);
+});

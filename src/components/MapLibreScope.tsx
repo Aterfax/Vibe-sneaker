@@ -6,6 +6,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { Airbase, RadarTrack, ScopeSettings, WatchZone } from '../types/gci';
 import { getScopePalette } from '../utils/mapLayers';
+import { destinationPoint } from '../utils/geo';
 import {
   buildAirbaseFeatures,
   buildRangeRingFeatures,
@@ -13,7 +14,13 @@ import {
   buildTrackFeatures,
   buildTrailFeatures,
   buildWatchZoneFeatures,
+  chevronTriangles,
+  displayAltitudeM,
+  GROUND_DOT_EPSILON_M,
+  nearestPick,
+  ringSegments,
   scaleNmToZoom,
+  stalkVisible,
   staticSourceKey,
   zoomToScaleNm,
 } from '../utils/maplibre3d';
@@ -39,29 +46,6 @@ export interface MapLibreScopeProps {
   onViewportChange: (centerLat: number, centerLon: number, scaleNm: number) => void;
 }
 
-const FT_TO_M = 0.3048;
-
-function chevronImage(color: string, halo: string): ImageData {
-  const size = 40;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
-  ctx.translate(size / 2, size / 2);
-  ctx.beginPath();
-  ctx.moveTo(0, -15);
-  ctx.lineTo(10, 11);
-  ctx.lineTo(0, 5);
-  ctx.lineTo(-10, 11);
-  ctx.closePath();
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = halo;
-  ctx.lineWidth = 5;
-  ctx.stroke();
-  ctx.fillStyle = color;
-  ctx.fill();
-  return ctx.getImageData(0, 0, size, size);
-}
 
 function squareImage(color: string, halo: string): ImageData {
   const size = 28;
@@ -90,38 +74,117 @@ function ringImage(color: string): ImageData {
   return ctx.getImageData(0, 0, size, size);
 }
 
+type Rgba = [number, number, number, number];
+
+interface SymbolData {
+  tracks: RadarTrack[];
+  colors: Record<'blue' | 'red' | 'neutral' | 'halo' | 'selected' | 'watched', Rgba>;
+  selectedIds: ReadonlySet<string>;
+  primaryId: string | null;
+  showIcons: boolean;
+}
+
+interface ProjectedPoint {
+  id: string;
+  x: number;
+  y: number;
+}
+
 /**
- * Custom WebGL layer: altitude stalks (ground -> track altitude) and a
- * point at altitude for every air track. One interleaved buffer,
- * rewritten only when track data changes; drawn with the map's own
- * projection matrix so rotation/pitch stay exact.
+ * Custom WebGL layer: primary air-track symbology at true altitude.
+ *
+ * Per air track: a dot on the terrain beneath it (queried DEM
+ * elevation), a stalk from dot to altitude, and a chevron symbol AT
+ * altitude. The chevron is built in screen space in the vertex shader:
+ * each vertex carries the aircraft position, a point 2 NM ahead at the
+ * same altitude, and local chevron coordinates; the shader projects
+ * both points, derives the true screen-space heading, and offsets the
+ * vertex by a constant pixel size. Direction therefore stays
+ * geographically correct under pitch/bearing without CPU rebuilds on
+ * camera move, and symbol size is screen-constant like the 2D scope.
+ *
+ * Depth testing is enabled so terrain occludes stalks and symbols —
+ * an aircraft in a canyon disappears behind the ridge, which is the
+ * point. One interleaved buffer, rewritten only when track data or
+ * terrain elevations change; a handful of draw calls total.
  */
-class StalkLayer implements maplibregl.CustomLayerInterface {
-  id = 'altitude-stalks';
+class AltitudeSymbolLayer implements maplibregl.CustomLayerInterface {
+  id = 'altitude-symbols';
   type = 'custom' as const;
   renderingMode = '3d' as const;
   private program: WebGLProgram | null = null;
   private buffer: WebGLBuffer | null = null;
-  private vertexCount = 0;
+  private map: maplibregl.Map | null = null;
   private dirty = true;
-  private tracks: RadarTrack[] = [];
-  private colors: Record<string, [number, number, number, number]> = {};
+  private data: SymbolData | null = null;
+  // Terrain elevation cache keyed by rounded position (~100 m grid):
+  // queryTerrainElevation is only valid once DEM tiles load, so early
+  // rebuilds may use 0 and settle via refreshTerrain() on idle.
+  private elevCache = new Map<string, number>();
+  private sections: Array<{ mode: 'lines' | 'points' | 'triangles'; start: number; count: number }> = [];
+  // Projected CSS-pixel positions from the last render, for picking the
+  // symbol where it is actually drawn (at altitude), not at its
+  // ground position — at pitch those can be far apart on screen.
+  private projected: ProjectedPoint[] = [];
+  private airCentres: Array<{ id: string; x: number; y: number; z: number }> = [];
 
-  setData(tracks: RadarTrack[], colors: Record<string, [number, number, number, number]>) {
-    this.tracks = tracks;
-    this.colors = colors;
+  setData(data: SymbolData) {
+    this.data = data;
     this.dirty = true;
   }
 
-  onAdd(_map: maplibregl.Map, gl: WebGL2RenderingContext) {
+  /** Re-query terrain elevations; mark dirty if any changed materially. */
+  refreshTerrain() {
+    if (!this.map || !this.data || this.dirty) return;
+    for (const t of this.data.tracks) {
+      if (t.domain !== 'AIR') continue;
+      const key = elevKey(t.lat, t.lon);
+      const elev = this.map.queryTerrainElevation([t.lon, t.lat]);
+      if (elev === null || elev === undefined) continue;
+      const prev = this.elevCache.get(key);
+      if (prev === undefined || Math.abs(prev - elev) > 10) {
+        this.elevCache.set(key, elev);
+        this.dirty = true;
+      }
+    }
+    if (this.dirty) this.map.triggerRepaint();
+  }
+
+  /** Nearest air track whose symbol (or ground dot) is within radiusPx. */
+  pick(x: number, y: number, radiusPx = 20): string | null {
+    return nearestPick(this.projected, { x, y }, radiusPx)?.id ?? null;
+  }
+
+  onAdd(map: maplibregl.Map, gl: WebGL2RenderingContext) {
+    this.map = map;
     const vs = `#version 300 es
       layout(location=0) in vec3 a_pos;
-      layout(location=1) in vec4 a_color;
+      layout(location=1) in vec3 a_ahead;
+      layout(location=2) in vec2 a_local;
+      layout(location=3) in vec4 a_color;
+      layout(location=4) in float a_size;
       uniform mat4 u_matrix;
+      uniform vec2 u_viewport;
+      uniform float u_pixel_ratio;
       out vec4 v_color;
       void main() {
-        gl_Position = u_matrix * vec4(a_pos, 1.0);
-        gl_PointSize = 7.0;
+        vec4 clip = u_matrix * vec4(a_pos, 1.0);
+        if (a_size > 0.0 && (a_local.x != 0.0 || a_local.y != 0.0)) {
+          vec4 aheadClip = u_matrix * vec4(a_ahead, 1.0);
+          vec2 centrePx = (clip.xy / clip.w * 0.5 + 0.5) * u_viewport;
+          vec2 aheadPx = (aheadClip.xy / aheadClip.w * 0.5 + 0.5) * u_viewport;
+          vec2 fwd = aheadPx - centrePx;
+          float len = length(fwd);
+          // Heading toward/away from camera: fall back to screen-up.
+          fwd = len < 0.5 ? vec2(0.0, 1.0) : fwd / len;
+          // Pixel space y is up in NDC; right of forward (north fwd
+          // (0,1) -> right east (1,0)).
+          vec2 right = vec2(fwd.y, -fwd.x);
+          vec2 offsetPx = (right * a_local.x + fwd * a_local.y) * a_size * u_pixel_ratio;
+          clip.xy += offsetPx * 2.0 / u_viewport * clip.w;
+        }
+        gl_Position = clip;
+        gl_PointSize = max(a_size * u_pixel_ratio, 1.0);
         v_color = a_color;
       }`;
     const fs = `#version 300 es
@@ -143,73 +206,209 @@ class StalkLayer implements maplibregl.CustomLayerInterface {
     this.buffer = gl.createBuffer();
   }
 
+  private terrainM(lat: number, lon: number): number | null {
+    const key = elevKey(lat, lon);
+    const cached = this.elevCache.get(key);
+    if (cached !== undefined) return cached;
+    const elev = this.map?.queryTerrainElevation([lon, lat]);
+    if (elev === null || elev === undefined) return null;
+    this.elevCache.set(key, elev);
+    return elev;
+  }
+
   private rebuild(gl: WebGL2RenderingContext) {
-    const air = this.tracks.filter((t) => t.domain === 'AIR' && t.altitudeFt > 100);
-    // 2 vertices per stalk line + 1 point at altitude, interleaved pos+rgba.
-    const data = new Float32Array(air.length * 3 * 7);
-    let o = 0;
-    // Layout: [ground,top] line pairs for all tracks, then altitude
-    // points, so two drawArrays calls cover everything.
-    const tops: { top: maplibregl.MercatorCoordinate; c: [number, number, number, number] }[] = [];
-    for (const t of air) {
-      const ground = maplibregl.MercatorCoordinate.fromLngLat([t.lon, t.lat], 0);
-      const top = maplibregl.MercatorCoordinate.fromLngLat(
-        [t.lon, t.lat],
-        t.altitudeFt * FT_TO_M
-      );
-      const c =
-        this.colors[t.coalition === 'BLUE' ? 'blue' : t.coalition === 'RED' ? 'red' : 'neutral'];
-      tops.push({ top, c });
-      for (const p of [ground, top]) {
-        data[o++] = p.x;
-        data[o++] = p.y;
-        data[o++] = p.z;
-        data[o++] = c[0];
-        data[o++] = c[1];
-        data[o++] = c[2];
-        data[o++] = c[3];
+    const verts: number[] = [];
+    this.sections = [];
+    this.airCentres = [];
+    const push = (
+      pos: maplibregl.MercatorCoordinate,
+      ahead: maplibregl.MercatorCoordinate,
+      local: readonly [number, number],
+      color: Rgba,
+      size: number
+    ) => {
+      verts.push(pos.x, pos.y, pos.z, ahead.x, ahead.y, ahead.z, local[0], local[1], ...color, size);
+    };
+    const section = (mode: 'lines' | 'points' | 'triangles', build: () => void) => {
+      const start = verts.length / 13;
+      build();
+      const count = verts.length / 13 - start;
+      if (count > 0) this.sections.push({ mode, start, count });
+    };
+
+    const data = this.data;
+    if (data) {
+      const air = data.tracks.filter((t) => t.domain === 'AIR');
+      interface Prepared {
+        t: RadarTrack;
+        ground: maplibregl.MercatorCoordinate;
+        top: maplibregl.MercatorCoordinate;
+        ahead: maplibregl.MercatorCoordinate;
+        color: Rgba;
+        stalk: boolean;
+        emphasis: 'primary' | 'selected' | 'watched' | null;
       }
+      const prepared: Prepared[] = air.map((t) => {
+        const terrain = this.terrainM(t.lat, t.lon);
+        const altM = displayAltitudeM(t.altitudeFt, terrain);
+        const groundM = (terrain ?? 0) + GROUND_DOT_EPSILON_M;
+        const aheadPt = destinationPoint(t.lat, t.lon, t.headingDeg, 2);
+        const top = maplibregl.MercatorCoordinate.fromLngLat([t.lon, t.lat], altM);
+        this.airCentres.push({ id: t.id, x: top.x, y: top.y, z: top.z });
+        const ground = maplibregl.MercatorCoordinate.fromLngLat([t.lon, t.lat], groundM);
+        this.airCentres.push({ id: t.id, x: ground.x, y: ground.y, z: ground.z });
+        return {
+          t,
+          ground,
+          top,
+          ahead: maplibregl.MercatorCoordinate.fromLngLat([aheadPt.lon, aheadPt.lat], altM),
+          color:
+            data.colors[t.coalition === 'BLUE' ? 'blue' : t.coalition === 'RED' ? 'red' : 'neutral'],
+          stalk: stalkVisible(altM, terrain),
+          emphasis:
+            t.id === data.primaryId
+              ? 'primary'
+              : data.selectedIds.has(t.id)
+                ? 'selected'
+                : t.watched
+                  ? 'watched'
+                  : null,
+        };
+      });
+      const ZERO: readonly [number, number] = [0, 0];
+
+      // Stalks first (under dots/symbols), then ground dots with a dark
+      // halo pass, then chevron halo + fill, then emphasis rings.
+      section('lines', () => {
+        for (const p of prepared) {
+          if (!p.stalk) continue;
+          push(p.ground, p.ahead, ZERO, p.color, 0);
+          push(p.top, p.ahead, ZERO, p.color, 0);
+        }
+      });
+      section('points', () => {
+        for (const p of prepared) push(p.ground, p.ahead, ZERO, data.colors.halo, 11);
+      });
+      section('points', () => {
+        for (const p of prepared) push(p.ground, p.ahead, ZERO, p.color, 7);
+      });
+      if (data.showIcons) {
+        section('triangles', () => {
+          for (const p of prepared) {
+            const size = p.emphasis === 'primary' ? 17 : 15;
+            for (const local of chevronTriangles(1.35)) {
+              push(p.top, p.ahead, local, data.colors.halo, size);
+            }
+          }
+        });
+        section('triangles', () => {
+          for (const p of prepared) {
+            const size = p.emphasis === 'primary' ? 17 : 15;
+            for (const local of chevronTriangles(1)) {
+              push(p.top, p.ahead, local, p.color, size);
+            }
+          }
+        });
+      }
+      section('lines', () => {
+        for (const p of prepared) {
+          if (!p.emphasis) continue;
+          const color = p.emphasis === 'watched' ? data.colors.watched : data.colors.selected;
+          for (const local of ringSegments(1)) {
+            push(p.top, p.ahead, local, color, 20);
+          }
+        }
+      });
     }
-    for (const { top, c } of tops) {
-      data[o++] = top.x;
-      data[o++] = top.y;
-      data[o++] = top.z;
-      data[o++] = c[0];
-      data[o++] = c[1];
-      data[o++] = c[2];
-      data[o++] = c[3];
-    }
+
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
-    this.vertexCount = air.length * 3;
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
     this.dirty = false;
   }
 
   render(gl: WebGL2RenderingContext, options: maplibregl.CustomRenderMethodInput) {
     if (!this.program || !this.buffer) return;
     if (this.dirty) this.rebuild(gl);
-    if (this.vertexCount === 0) return;
+    const matrix = options.defaultProjectionData.mainMatrix;
+    // Refresh projected positions for picking (air symbols + ground dots).
+    const canvas = this.map?.getCanvas();
+    const w = canvas?.clientWidth ?? gl.drawingBufferWidth;
+    const h = canvas?.clientHeight ?? gl.drawingBufferHeight;
+    this.projected = [];
+    for (const c of this.airCentres) {
+      const clip = multiplyMatrixVec4(matrix, c.x, c.y, c.z);
+      if (clip.w <= 0) continue;
+      this.projected.push({
+        id: c.id,
+        x: (clip.x / clip.w * 0.5 + 0.5) * w,
+        y: (1 - (clip.y / clip.w * 0.5 + 0.5)) * h,
+      });
+    }
+    if (this.sections.length === 0) return;
     gl.useProgram(this.program);
-    const matrixLoc = gl.getUniformLocation(this.program, 'u_matrix');
-    gl.uniformMatrix4fv(matrixLoc, false, options.defaultProjectionData.mainMatrix);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.program, 'u_matrix'), false, matrix);
+    gl.uniform2f(
+      gl.getUniformLocation(this.program, 'u_viewport'),
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight
+    );
+    gl.uniform1f(
+      gl.getUniformLocation(this.program, 'u_pixel_ratio'),
+      this.map?.getPixelRatio() ?? 1
+    );
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+    const stride = 13 * 4;
+    const attribs: Array<[number, number, number]> = [
+      [0, 3, 0],
+      [1, 3, 12],
+      [2, 2, 24],
+      [3, 4, 32],
+      [4, 1, 48],
+    ];
+    for (const [loc, size, offset] of attribs) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
+    }
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.disable(gl.DEPTH_TEST);
-    gl.drawArrays(gl.LINES, 0, (this.vertexCount / 3) * 2);
-    gl.drawArrays(gl.POINTS, (this.vertexCount / 3) * 2, this.vertexCount / 3);
-    gl.disableVertexAttribArray(0);
-    gl.disableVertexAttribArray(1);
+    // Terrain must occlude symbols/stalks: that is what makes
+    // nap-of-the-earth and canyon flying readable. LEQUAL so the
+    // halo pass (same depth) still draws under the fill pass.
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(false);
+    const modes = { lines: gl.LINES, points: gl.POINTS, triangles: gl.TRIANGLES } as const;
+    for (const s of this.sections) {
+      gl.drawArrays(modes[s.mode], s.start, s.count);
+    }
+    gl.depthMask(true);
+    for (const [loc] of attribs) gl.disableVertexAttribArray(loc);
   }
 
   onRemove(_map: maplibregl.Map, gl: WebGL2RenderingContext) {
     if (this.buffer) gl.deleteBuffer(this.buffer);
     if (this.program) gl.deleteProgram(this.program);
+    this.map = null;
   }
+}
+
+function elevKey(lat: number, lon: number): string {
+  return `${lat.toFixed(3)},${lon.toFixed(3)}`;
+}
+
+function multiplyMatrixVec4(
+  m: ArrayLike<number>,
+  x: number,
+  y: number,
+  z: number
+): { x: number; y: number; z: number; w: number } {
+  // Column-major, as MapLibre supplies it.
+  return {
+    x: m[0] * x + m[4] * y + m[8] * z + m[12],
+    y: m[1] * x + m[5] * y + m[9] * z + m[13],
+    z: m[2] * x + m[6] * y + m[10] * z + m[14],
+    w: m[3] * x + m[7] * y + m[11] * z + m[15],
+  };
 }
 
 function hexToRgba(hex: string, alpha: number): [number, number, number, number] {
@@ -220,7 +419,7 @@ function hexToRgba(hex: string, alpha: number): [number, number, number, number]
 export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const stalkRef = useRef<StalkLayer | null>(null);
+  const symbolRef = useRef<AltitudeSymbolLayer | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
   const [failed, setFailed] = useState<string | null>(null);
@@ -309,14 +508,14 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
 
     map.on('load', () => {
       const pal = getScopePalette(propsRef.current.settings.theme, 'maplibre-3d');
-      map.setTerrain({ source: 'dem', exaggeration: 1.2 });
+      // True scale (exaggeration 1.0): this is a GCI scope, not a
+      // diorama. Exaggerated terrain would misstate aircraft height
+      // above ground and break nap-of-the-earth readability.
+      map.setTerrain({ source: 'dem', exaggeration: 1.0 });
 
       const addIcon = (name: string, img: ImageData) => {
         if (!map.hasImage(name)) map.addImage(name, img, { pixelRatio: 2 });
       };
-      addIcon('chev-blue', chevronImage(pal.blue, pal.halo));
-      addIcon('chev-red', chevronImage(pal.red, pal.halo));
-      addIcon('chev-neutral', chevronImage(pal.neutral, pal.halo));
       addIcon('sq-blue', squareImage(pal.blue, pal.halo));
       addIcon('sq-red', squareImage(pal.red, pal.halo));
       addIcon('sq-neutral', squareImage(pal.neutral, pal.halo));
@@ -379,9 +578,9 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         },
       });
 
-      const stalks = new StalkLayer();
-      stalkRef.current = stalks;
-      map.addLayer(stalks);
+      const symbols = new AltitudeSymbolLayer();
+      symbolRef.current = symbols;
+      map.addLayer(symbols);
 
       map.addLayer({
         id: 'airbases-symbol',
@@ -416,11 +615,17 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         },
       });
 
+      // Selected/watched rings for ground/sea tracks; air-track
+      // emphasis rings are drawn at altitude by the custom layer.
       map.addLayer({
         id: 'tracks-ring',
         type: 'symbol',
         source: 'tracks',
-        filter: ['any', ['==', ['get', 'selected'], 1], ['==', ['get', 'watched'], 1]],
+        filter: [
+          'all',
+          ['!=', ['get', 'domain'], 'AIR'],
+          ['any', ['==', ['get', 'selected'], 1], ['==', ['get', 'watched'], 1]],
+        ],
         layout: {
           'icon-image': ['case', ['==', ['get', 'primary'], 1], 'ring-selected', 'ring-watched'],
           'icon-size': 1,
@@ -428,28 +633,23 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
           'icon-ignore-placement': true,
         },
       });
+      // Ground/sea icons draped on terrain (they live there).
       map.addLayer({
         id: 'tracks-symbol',
         type: 'symbol',
         source: 'tracks',
+        filter: ['!=', ['get', 'domain'], 'AIR'],
         layout: {
           'icon-image': [
-            'case',
-            ['==', ['get', 'showIcon'], 0],
+            'match',
+            ['get', 'coalition'],
+            'blue',
+            'sq-blue',
+            'red',
+            'sq-red',
             'sq-neutral',
-            [
-              'match',
-              ['get', 'coalition'],
-              'blue',
-              ['case', ['==', ['get', 'domain'], 'AIR'], 'chev-blue', 'sq-blue'],
-              'red',
-              ['case', ['==', ['get', 'domain'], 'AIR'], 'chev-red', 'sq-red'],
-              ['case', ['==', ['get', 'domain'], 'AIR'], 'chev-neutral', 'sq-neutral'],
-            ],
           ],
           'icon-size': ['case', ['==', ['get', 'primary'], 1], 1.15, 0.9],
-          'icon-rotate': ['case', ['==', ['get', 'domain'], 'AIR'], ['get', 'heading'], 0],
-          'icon-rotation-alignment': 'map',
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
           'text-field': ['get', 'label'],
@@ -466,6 +666,41 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
           'text-halo-width': 1.4,
           'icon-opacity': ['case', ['==', ['get', 'showIcon'], 0], 0, 1],
         },
+      });
+      // Air-track labels anchor at the ground dot (the "shadow"
+      // position): MapLibre text cannot anchor at altitude, and the
+      // stalk visually connects label -> dot -> chevron. Offset
+      // below-right of the dot so a low aircraft's chevron (near the
+      // dot) does not sit under its own label.
+      map.addLayer({
+        id: 'tracks-air-label',
+        type: 'symbol',
+        source: 'tracks',
+        filter: ['==', ['get', 'domain'], 'AIR'],
+        layout: {
+          'text-field': ['get', 'label'],
+          'text-font': ['Open Sans Semibold'],
+          'text-size': 11,
+          'text-offset': [0.8, 0.7],
+          'text-anchor': 'left',
+          'text-allow-overlap': false,
+          'text-optional': true,
+        },
+        paint: {
+          'text-color': pal.text,
+          'text-halo-color': pal.halo,
+          'text-halo-width': 1.4,
+        },
+      });
+      // Invisible ground hit targets for ground/sea tracks. Air
+      // tracks are picked in screen space against their projected
+      // altitude symbol / ground dot (see click handler).
+      map.addLayer({
+        id: 'tracks-hit',
+        type: 'circle',
+        source: 'tracks',
+        filter: ['!=', ['get', 'domain'], 'AIR'],
+        paint: { 'circle-radius': 14, 'circle-opacity': 0 },
       });
       map.addLayer({
         id: 'bullseye-label',
@@ -496,9 +731,19 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
 
     map.on('click', (e) => {
       const cur = propsRef.current;
-      const layers = cur.explorerMode
-        ? ['airbases-symbol']
-        : ['tracks-symbol', 'airbases-symbol'];
+      if (!cur.explorerMode) {
+        // Air symbols are drawn at altitude, potentially far on screen
+        // from their ground position at pitch; pick against the
+        // projected symbol/dot positions first.
+        const airId = symbolRef.current?.pick(e.point.x, e.point.y);
+        if (airId) {
+          const additive =
+            e.originalEvent.ctrlKey || e.originalEvent.metaKey || e.originalEvent.shiftKey;
+          cur.onSelectTrack(airId, additive);
+          return;
+        }
+      }
+      const layers = cur.explorerMode ? ['airbases-symbol'] : ['tracks-hit', 'airbases-symbol'];
       const hits = map.queryRenderedFeatures(e.point, { layers });
       const hit = hits[0];
       if (!hit) {
@@ -515,10 +760,14 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
       }
     });
 
+    // DEM tiles arrive after first render; settle ground dots onto
+    // real terrain elevation once available.
+    map.on('idle', () => symbolRef.current?.refreshTerrain());
+
     return () => {
       map.remove();
       mapRef.current = null;
-      stalkRef.current = null;
+      symbolRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -603,10 +852,21 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
           : { type: 'FeatureCollection', features: [] }
       );
       const pal = getScopePalette(s.theme, 'maplibre-3d');
-      stalkRef.current?.setData(p.tracks, {
-        blue: hexToRgba(pal.blue.startsWith('#') ? pal.blue : '#38BDF8', 0.75),
-        red: hexToRgba(pal.red.startsWith('#') ? pal.red : '#FF4D4D', 0.75),
-        neutral: hexToRgba(pal.neutral.startsWith('#') ? pal.neutral : '#34D399', 0.75),
+      const rgba = (hex: string, fallback: string, alpha: number): Rgba =>
+        hexToRgba(hex.startsWith('#') ? hex : fallback, alpha);
+      symbolRef.current?.setData({
+        tracks: p.tracks,
+        colors: {
+          blue: rgba(pal.blue, '#38BDF8', 0.9),
+          red: rgba(pal.red, '#FF4D4D', 0.9),
+          neutral: rgba(pal.neutral, '#34D399', 0.9),
+          halo: rgba(pal.halo, '#04080E', 0.9),
+          selected: hexToRgba('#FBBF24', 0.95),
+          watched: hexToRgba('#22D3EE', 0.95),
+        },
+        selectedIds: p.selectedTrackIds,
+        primaryId: p.selectedTrackId,
+        showIcons: s.showTrackIcons,
       });
       map.triggerRepaint();
     }, 100);
