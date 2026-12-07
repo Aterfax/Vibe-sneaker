@@ -7,7 +7,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
 import {
   AcmiSnapshot,
   AttemptRateLimiter,
@@ -274,6 +274,23 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.use(securityHeaders);
   app.use(express.json({ limit: '8kb' }));
+  // Body-parser failures (malformed/oversized JSON) get the same JSON
+  // error shape as the API, not Express's default HTML error page with
+  // a stack trace in the server log.
+  const jsonErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err && typeof err.status === 'number'
+        ? err.status
+        : 400;
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    res.status(status).json({
+      error: status === 413 ? 'Request body too large.' : 'Malformed JSON request body.',
+    });
+  };
+  app.use(jsonErrorHandler);
 
 
   // ---------------------------------------------------------------------------
@@ -797,7 +814,9 @@ async function startServer(): Promise<void> {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    // Express 5 / path-to-regexp v8: bare '*' wildcards are rejected;
+    // a named splat is required for the SPA fallback.
+    app.get('/*splat', (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }

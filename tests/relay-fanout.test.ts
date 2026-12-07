@@ -224,6 +224,25 @@ describe('shared upstream fan-out', () => {
     await waitFor(() => upstreamSockets.size === 0);
   });
 
+  test('malformed and oversized JSON get JSON errors, not HTML stack pages', async () => {
+    const malformed = await fetch(`http://127.0.0.1:${relayPort}/api/tacview/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{bad',
+    });
+    assert.equal(malformed.status, 400);
+    assert.match(malformed.headers.get('content-type') ?? '', /application\/json/);
+    assert.deepEqual(await malformed.json(), { error: 'Malformed JSON request body.' });
+
+    const oversized = await fetch(`http://127.0.0.1:${relayPort}/api/tacview/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverId: 'x'.repeat(9000) }),
+    });
+    assert.equal(oversized.status, 413);
+    assert.deepEqual(await oversized.json(), { error: 'Request body too large.' });
+  });
+
   test('a viewer after full drain opens a fresh upstream', async () => {
     const beforeCount = upstreamConnections;
     const viewer = await openViewer('viewer-dddd');
