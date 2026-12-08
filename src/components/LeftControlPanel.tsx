@@ -11,6 +11,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import {
+  Annotation,
   Coalition,
   DataBlockDensity,
   RadarTrack,
@@ -25,6 +26,7 @@ import {
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
 import { ProfileManager } from './ProfileManager';
+import { AnnotationPanel } from './AnnotationPanel';
 import { effectiveTags, matchesTagSearch, tagSearchQuery } from '../utils/profiles';
 
 export type LeftPanelTab = 'TRACKS' | 'LAYERS';
@@ -59,6 +61,15 @@ interface LeftControlPanelProps {
   onToggleWatchZone: (id: string) => void;
   onUpdateWatchZone: (id: string, patch: Partial<WatchZone>) => void;
   onDeleteWatchZone: (id: string) => void;
+  annotations: Annotation[];
+  selectedAnnotationId: string | null;
+  theaterName: string;
+  onSelectAnnotation: (id: string | null) => void;
+  onRenameAnnotation: (id: string, name: string) => void;
+  onDeleteAnnotation: (id: string) => void;
+  onUpdateAnnotation: (id: string, patch: Partial<Annotation>) => void;
+  onImportAnnotations: (annotations: Annotation[], mode: 'merge' | 'replace') => void;
+  onFocusAnnotation: (a: Annotation) => void;
 }
 
 export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
@@ -91,6 +102,15 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   onToggleWatchZone,
   onUpdateWatchZone,
   onDeleteWatchZone,
+  annotations,
+  selectedAnnotationId,
+  theaterName,
+  onSelectAnnotation,
+  onRenameAnnotation,
+  onDeleteAnnotation,
+  onUpdateAnnotation,
+  onImportAnnotations,
+  onFocusAnnotation,
 }) => {
   const [search, setSearch] = useState('');
   const [coalitionFilter, setCoalitionFilter] = useState<Coalition | 'ALL'>('ALL');
@@ -808,6 +828,23 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 })
               )}
             </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+            <AnnotationPanel
+              annotations={annotations}
+              selectedAnnotationId={selectedAnnotationId}
+              theaterName={theaterName}
+              bullseye={{ ...bullseye, name: 'Bullseye' }}
+              magneticVarDeg={magneticVarDeg}
+              settings={settings}
+              onSelectAnnotation={onSelectAnnotation}
+              onRenameAnnotation={onRenameAnnotation}
+              onDeleteAnnotation={onDeleteAnnotation}
+              onUpdateAnnotation={onUpdateAnnotation}
+              onImportAnnotations={onImportAnnotations}
+              onFocusAnnotation={onFocusAnnotation}
+            />
           </div>
         </div>
       )}

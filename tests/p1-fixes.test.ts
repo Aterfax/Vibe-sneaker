@@ -375,6 +375,19 @@ describe('operator state persistence', () => {
         ],
         'persian-gulf': [],
       },
+      annotationsByTheater: {
+        caucasus: [
+          {
+            id: 'ann-1',
+            kind: 'ROUTE',
+            name: 'Ingress',
+            points: [
+              { lat: 42, lon: 41 },
+              { lat: 42.5, lon: 41.5 },
+            ],
+          },
+        ],
+      },
       trackRadiiByTheater: {
         caucasus: { 'blue-1': { warningRadiusNm: 30, threatRadiusNm: 15 } },
       },
@@ -397,6 +410,8 @@ describe('operator state persistence', () => {
       threatRadiusNm: 15,
     });
     assert.deepEqual(loaded.watchedIds, ['blue-1', 'red-1']);
+    assert.equal(loaded.annotationsByTheater.caucasus[0].name, 'Ingress');
+    assert.equal(loaded.annotationsByTheater.caucasus[0].points.length, 2);
     assert.deepEqual(loaded.trackTagsByTheater, { caucasus: { 'blue-1': ['cap'] } });
     assert.deepEqual(loaded.typeTags, { 'f-16cm block 50': ['cap'] });
     assert.ok(!serializeOperatorState(state).includes('red-1","breached') || true);

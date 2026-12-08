@@ -8,6 +8,7 @@ export type TourStepId =
   | 'clocks'
   | 'scope'
   | 'tools'
+  | 'drawing'
   | 'contacts'
   | 'layers'
   | 'ground-visibility'
@@ -16,6 +17,7 @@ export type TourStepId =
   | 'threats'
   | 'explorer'
   | 'actions'
+  | 'palette'
   | 'import'
   | 'finish';
 
@@ -58,6 +60,13 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'tools',
     title: 'Scope tools',
     body: 'Select / Pan is the default tool. BRAA Vector pins a vector between two tracks with bearing, range, aspect, closure and intercept geometry. Watch Bubble places a circle or rectangle zone that alerts when a track of the chosen coalition breaches it.',
+    target: 'scope-tools',
+  },
+  {
+    id: 'drawing',
+    title: 'Drawing tools and routes',
+    body: 'Markpoint, Circle Zone, Polygon Zone and Route tools draw operator annotations on the scope and in Map Explorer: named markpoints, inert annotation zones (dashed violet, no breach alerts — unlike watch bubbles), and plotted courses with live leg bearing, distance and cumulative total. Drag points to edit, rename or delete from the Layers tab list, and export a selection or the whole theatre as GeoJSON, KML or CSV — or import annotations back. They persist per theatre in your browser and render in the 3D layer too.',
+    tip: 'Double-click or press Enter to finish a polygon or route; Escape cancels.',
     target: 'scope-tools',
   },
   {
@@ -107,6 +116,13 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Picture Call and Scratch Pad',
     body: 'Picture Call groups the hostile picture and writes flight-specific bogey-dope calls you can read out or copy as a full radio brief. The Scratch Pad is a persistent notepad for frequencies and timings, stored only in your browser.',
     target: 'header-actions',
+  },
+  {
+    id: 'palette',
+    title: 'Command palette',
+    body: 'Press Ctrl+K (or the Jump to… button) for a keyboard-first palette: jump straight to a track by callsign, type or @tag, open any theatre in the Map Explorer, switch view or feed, change map layer — including the 3D terrain layer — toggle overlays, or run actions like Picture Call. Arrow keys and Enter drive it; ? lists every keyboard shortcut.',
+    tip: 'Theatre results open in Map Explorer, so browsing never disturbs your live picture.',
+    target: 'command-palette',
   },
   {
     id: 'import',

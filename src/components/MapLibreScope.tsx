@@ -4,11 +4,12 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 // Same-origin worker bundle (CSP: default-src 'self'; a blob worker
 // would be blocked). Vite emits this as a separate asset.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import type { Airbase, RadarTrack, ScopeSettings, WatchZone } from '../types/gci';
+import type { Airbase, Annotation, RadarTrack, ScopeSettings, WatchZone } from '../types/gci';
 import { getScopePalette } from '../utils/mapLayers';
 import { destinationPoint } from '../utils/geo';
 import {
   buildAirbaseFeatures,
+  buildAnnotationFeatures,
   buildRangeRingFeatures,
   buildThreatRingFeatures,
   buildTrackFeatures,
@@ -35,6 +36,8 @@ export interface MapLibreScopeProps {
   bullseye: { name: string; lat: number; lon: number };
   airbases: Airbase[];
   watchZones: WatchZone[];
+  annotations?: Annotation[];
+  selectedAnnotationId?: string | null;
   tracks: RadarTrack[];
   selectedTrackId: string | null;
   selectedTrackIds: ReadonlySet<string>;
@@ -523,7 +526,7 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
       addIcon('ring-watched', ringImage('#22D3EE'));
 
       const empty = { type: 'FeatureCollection' as const, features: [] };
-      for (const id of ['watchzones', 'rings', 'threats', 'trails', 'airbases', 'tracks']) {
+      for (const id of ['watchzones', 'annotations', 'rings', 'threats', 'trails', 'airbases', 'tracks']) {
         map.addSource(id, { type: 'geojson', data: empty });
       }
 
@@ -544,6 +547,66 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
           'line-color': ['case', ['==', ['get', 'alert'], 1], pal.watchAlert, pal.watchOk],
           'line-width': 1.5,
           'line-dasharray': [3, 2],
+        },
+      });
+      map.addLayer({
+        id: 'annotations-fill',
+        type: 'fill',
+        source: 'annotations',
+        filter: ['==', ['get', 'kind'], 'zone'],
+        paint: { 'fill-color': '#A855F7', 'fill-opacity': 0.1 },
+      });
+      map.addLayer({
+        id: 'annotations-zone-line',
+        type: 'line',
+        source: 'annotations',
+        filter: ['==', ['get', 'kind'], 'zone'],
+        paint: {
+          'line-color': ['case', ['==', ['get', 'selected'], 1], '#FBBF24', '#C084FC'],
+          'line-width': 1.8,
+          'line-dasharray': [3, 2],
+        },
+      });
+      map.addLayer({
+        id: 'annotations-route-line',
+        type: 'line',
+        source: 'annotations',
+        filter: ['==', ['get', 'kind'], 'route'],
+        paint: {
+          'line-color': ['case', ['==', ['get', 'selected'], 1], '#FBBF24', '#2DD4BF'],
+          'line-width': 2.2,
+        },
+      });
+      map.addLayer({
+        id: 'annotations-points',
+        type: 'circle',
+        source: 'annotations',
+        filter: ['in', ['get', 'kind'], ['literal', ['markpoint', 'waypoint']]],
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'selected'], 1], 6, 4.5],
+          'circle-color': ['case', ['==', ['get', 'kind'], 'waypoint'], '#2DD4BF', '#C084FC'],
+          'circle-stroke-color': pal.halo,
+          'circle-stroke-width': 1.5,
+        },
+      });
+      map.addLayer({
+        id: 'annotations-label',
+        type: 'symbol',
+        source: 'annotations',
+        filter: ['in', ['get', 'kind'], ['literal', ['markpoint', 'zone-label', 'waypoint']]],
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-font': ['Open Sans Semibold'],
+          'text-size': 11,
+          'text-offset': [0.7, -0.4],
+          'text-anchor': 'left',
+          'text-allow-overlap': false,
+          'text-optional': true,
+        },
+        paint: {
+          'text-color': '#E9D5FF',
+          'text-halo-color': pal.halo,
+          'text-halo-width': 1.4,
         },
       });
       map.addLayer({
@@ -833,6 +896,8 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         ringStepNm: step,
         showRings,
         watchZones: p.watchZones,
+        annotations: p.annotations ?? [],
+        selectedAnnotationId: p.selectedAnnotationId ?? null,
       });
       if (staticKey !== lastStaticKey.current) {
         lastStaticKey.current = staticKey;
@@ -844,6 +909,7 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
             : { type: 'FeatureCollection', features: [] }
         );
         set('watchzones', buildWatchZoneFeatures(p.watchZones));
+        set('annotations', buildAnnotationFeatures(p.annotations ?? [], p.selectedAnnotationId ?? null));
       }
       set(
         'threats',

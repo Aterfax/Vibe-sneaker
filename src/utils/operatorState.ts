@@ -1,4 +1,5 @@
 import {
+  Annotation,
   GroundVisibilityMode,
   RadarTrack,
   ScopeSettings,
@@ -7,6 +8,7 @@ import {
   WatchZone,
 } from '../types/gci';
 import { normalizeTags, normalizeTypeKey } from './profiles';
+import { sanitizeAnnotations } from './annotations';
 
 /**
  * Durable operator state: scope settings, watch zones and WR/TR rings kept
@@ -19,6 +21,8 @@ export interface OperatorState {
   restored: boolean;
   settings: ScopeSettings;
   watchZonesByTheater: Record<string, WatchZone[]>;
+  /** Operator-drawn annotations per theatre; never sent to the server. */
+  annotationsByTheater: Record<string, Annotation[]>;
   trackRadiiByTheater: Record<string, Record<string, TrackRadiusConfig>>;
   trackTagsByTheater: Record<string, Record<string, string[]>>;
   /** Type tags keyed by normalised type name; global, not per theatre. */
@@ -157,6 +161,16 @@ function sanitizeZonesByTheater(raw: unknown): Record<string, WatchZone[]> {
   return out;
 }
 
+function sanitizeAnnotationsByTheater(raw: unknown): Record<string, Annotation[]> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, Annotation[]> = {};
+  for (const [theaterId, annotations] of Object.entries(raw)) {
+    if (!Array.isArray(annotations)) continue;
+    out[theaterId.slice(0, 80)] = sanitizeAnnotations(annotations);
+  }
+  return out;
+}
+
 function sanitizeRadiiByTheater(
   raw: unknown
 ): Record<string, Record<string, TrackRadiusConfig>> {
@@ -253,6 +267,7 @@ export function emptyOperatorState(defaults: ScopeSettings): OperatorState {
     restored: false,
     settings: { ...defaults },
     watchZonesByTheater: {},
+    annotationsByTheater: {},
     trackRadiiByTheater: {},
     trackTagsByTheater: {},
     typeTags: {},
@@ -277,6 +292,7 @@ export function loadOperatorState(
       restored: true,
       settings: sanitizeSettings(parsed.settings, defaults),
       watchZonesByTheater: sanitizeZonesByTheater(parsed.watchZonesByTheater),
+      annotationsByTheater: sanitizeAnnotationsByTheater(parsed.annotationsByTheater),
       trackRadiiByTheater: sanitizeRadiiByTheater(parsed.trackRadiiByTheater),
       trackTagsByTheater: sanitizeTagsByTheater(parsed.trackTagsByTheater),
       typeTags: sanitizeTypeTags(parsed.typeTags),
@@ -307,6 +323,7 @@ export function serializeOperatorState(state: OperatorState): string {
     version: 1,
     settings: state.settings,
     watchZonesByTheater: zones,
+    annotationsByTheater: state.annotationsByTheater,
     trackRadiiByTheater: state.trackRadiiByTheater,
     trackTagsByTheater: state.trackTagsByTheater,
     typeTags: state.typeTags,

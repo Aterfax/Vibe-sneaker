@@ -1,5 +1,6 @@
 import { SetStateAction, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AcmiImportModal } from './components/AcmiImportModal';
+import { CommandPalette } from './components/CommandPalette';
 import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
 import { GuidedTour, TourStepId } from './components/GuidedTour';
@@ -18,6 +19,9 @@ const MapLibreScope = lazy(() => import('./components/MapLibreScope'));
 import { THEATERS } from './data/theaters/index';
 import {
   AcmiMission,
+  Annotation,
+  AnnotationKind,
+  GeoPoint,
   BraaPin,
   HackTimer,
   RadarTrack,
@@ -55,6 +59,12 @@ import {
 } from './utils/profiles';
 import { computeTrackAlerts, elapsedStepSec } from './utils/scopePerf';
 import { evaluateWatchZones, formatSimZulu, stepSimulationTracks } from './utils/simEngine';
+import {
+  MAX_ANNOTATIONS_PER_THEATER,
+  annotationCentroid,
+  newAnnotationId,
+  sanitizeAnnotations,
+} from './utils/annotations';
 
 // Legacy storage key retained across the Linesman rename so saved state survives.
 const ACTIVE_SERVER_STORAGE_KEY = 'overlord_gci_active_server_v4';
@@ -152,6 +162,9 @@ function getClientTabId(): string {
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('SCOPE');
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState<string>('');
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
 
   // Operator-defined preselected servers & read-only whitelist policy from server filesystem
   const [servers, setServers] = useState<TargetServerProfile[]>(INITIAL_OPERATOR_SERVERS);
@@ -263,6 +276,48 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKey);
   }, [clearSelection]);
 
+  // Command palette shortcuts: Ctrl/Cmd+K toggles from anywhere
+  // (including text fields); '/' and '?' open it only when not typing,
+  // so canvas keys and form input are never hijacked. The tour owns the
+  // keyboard while it is open.
+  const paletteOpenRef = useRef(paletteOpen);
+  paletteOpenRef.current = paletteOpen;
+  const tourOpenRef = useRef(tourOpen);
+  tourOpenRef.current = tourOpen;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (tourOpenRef.current) return;
+        e.preventDefault();
+        if (paletteOpenRef.current) {
+          setPaletteOpen(false);
+        } else {
+          setPaletteInitialQuery('');
+          setPaletteOpen(true);
+        }
+        return;
+      }
+      if (paletteOpenRef.current || tourOpenRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== '/' && e.key !== '?') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setPaletteInitialQuery(e.key === '?' ? '?' : '');
+      setPaletteOpen(true);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
   // Load authoritative preselected servers & filesystem whitelist policy from backend.
   // The live connection effect waits for rosterLoaded, so the placeholder
   // roster can never trigger a connection to the wrong server.
@@ -361,6 +416,11 @@ export default function App() {
   // Operator state, persisted per theatre so server switches and reloads do
   // not wipe watch zones, WR/TR rings, settings or watched tracks.
   const [zonesByTheater, setZonesByTheater] = useState(INITIAL_OPERATOR_STATE.watchZonesByTheater);
+  const [annotationsByTheater, setAnnotationsByTheater] = useState(
+    INITIAL_OPERATOR_STATE.annotationsByTheater
+  );
+  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  const [explorerToolMode, setExplorerToolMode] = useState<ScopeToolMode>('PAN');
   const [radiiByTheater, setRadiiByTheater] = useState(INITIAL_OPERATOR_STATE.trackRadiiByTheater);
   const [tagsByTheater, setTagsByTheater] = useState(INITIAL_OPERATOR_STATE.trackTagsByTheater);
   const [typeTags, setTypeTags] = useState<Record<string, string[]>>(
@@ -386,6 +446,67 @@ export default function App() {
     },
     [theater]
   );
+  const annotations = useMemo(
+    () => annotationsByTheater[theater.id] ?? [],
+    [annotationsByTheater, theater.id]
+  );
+  const setAnnotationsFor = useCallback(
+    (theaterId: string, action: SetStateAction<Annotation[]>) => {
+      setAnnotationsByTheater((prev) => {
+        const current = prev[theaterId] ?? [];
+        const next = typeof action === 'function' ? action(current) : action;
+        return { ...prev, [theaterId]: sanitizeAnnotations(next) };
+      });
+    },
+    []
+  );
+  const annotationHandlersFor = useCallback(
+    (theaterId: string) => ({
+      onAddAnnotation: (kind: AnnotationKind, points: GeoPoint[], radiusNm?: number) => {
+        const existing = annotationsByTheater[theaterId] ?? [];
+        const count = existing.filter((a) => a.kind === kind).length + 1;
+        const label =
+          kind === 'MARKPOINT'
+            ? `Markpoint ${count}`
+            : kind === 'CIRCLE_ZONE'
+            ? `Zone ${count}`
+            : kind === 'POLYGON_ZONE'
+            ? `Area ${count}`
+            : `Route ${count}`;
+        const ann: Annotation = {
+          id: newAnnotationId(),
+          kind,
+          name: label,
+          points,
+          ...(kind === 'CIRCLE_ZONE' ? { radiusNm: radiusNm ?? 10 } : {}),
+        };
+        setAnnotationsFor(theaterId, (prev) =>
+          prev.length >= MAX_ANNOTATIONS_PER_THEATER ? prev : [...prev, ann]
+        );
+        setSelectedAnnotationId(ann.id);
+      },
+      onUpdateAnnotation: (id: string, patch: Partial<Annotation>) =>
+        setAnnotationsFor(theaterId, (prev) =>
+          prev.map((a) => (a.id === id ? { ...a, ...patch, id: a.id, kind: a.kind } : a))
+        ),
+      onRenameAnnotation: (id: string, name: string) =>
+        setAnnotationsFor(theaterId, (prev) =>
+          prev.map((a) => (a.id === id ? { ...a, name: name.trim().slice(0, 60) || a.name } : a))
+        ),
+      onDeleteAnnotation: (id: string) => {
+        setAnnotationsFor(theaterId, (prev) => prev.filter((a) => a.id !== id));
+        setSelectedAnnotationId((prev) => (prev === id ? null : prev));
+      },
+      onImportAnnotations: (imported: Annotation[], mode: 'merge' | 'replace') => {
+        setAnnotationsFor(theaterId, (prev) =>
+          mode === 'replace' ? imported : [...prev, ...imported]
+        );
+        setSelectedAnnotationId(imported[0]?.id ?? null);
+      },
+    }),
+    [annotationsByTheater, setAnnotationsFor]
+  );
+  const scopeAnnotationHandlers = annotationHandlersFor(theater.id);
   const trackRadii = useMemo(
     () => radiiByTheater[theater.id] ?? {},
     [radiiByTheater, theater.id]
@@ -493,7 +614,6 @@ export default function App() {
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
   const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('TRACKS');
-  const [tourOpen, setTourOpen] = useState<boolean>(false);
   // Interface state to restore when the tour ends, wherever it was opened.
   const tourReturnRef = useRef<{
     view: ActiveWorkspaceView;
@@ -582,6 +702,7 @@ export default function App() {
       restored: true,
       settings,
       watchZonesByTheater: zonesByTheater,
+      annotationsByTheater,
       trackRadiiByTheater: radiiByTheater,
       trackTagsByTheater: tagsByTheater,
       typeTags,
@@ -594,7 +715,7 @@ export default function App() {
       lastSavedOperatorStateRef.current = serialized;
       saveOperatorState(state);
     }
-  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, typeTags, profiles, watchedIds, groundVisibilityByServer]);
+  }, [settings, zonesByTheater, annotationsByTheater, radiiByTheater, tagsByTheater, typeTags, profiles, watchedIds, groundVisibilityByServer]);
 
   // Real wall clock, always ticking: drives the ZULU and LOCAL clocks in
   // every mode. The MISSION clock is separate (feed/sim/recording time).
@@ -1270,6 +1391,10 @@ export default function App() {
         scratchPadOpen={scratchPadOpen}
         onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
         onOpenTour={handleOpenTour}
+        onOpenPalette={() => {
+          setPaletteInitialQuery('');
+          setPaletteOpen(true);
+        }}
       />
       <ScratchPad open={scratchPadOpen} onClose={() => setScratchPadOpen(false)} />
 
@@ -1475,6 +1600,19 @@ export default function App() {
               setWatchZones((prev) => prev.filter((w) => w.id !== id));
               setSelectedWatchZoneId((prev) => (prev === id ? null : prev));
             }}
+            annotations={annotations}
+            selectedAnnotationId={selectedAnnotationId}
+            theaterName={theater.name}
+            onSelectAnnotation={setSelectedAnnotationId}
+            onRenameAnnotation={scopeAnnotationHandlers.onRenameAnnotation}
+            onDeleteAnnotation={scopeAnnotationHandlers.onDeleteAnnotation}
+            onUpdateAnnotation={scopeAnnotationHandlers.onUpdateAnnotation}
+            onImportAnnotations={scopeAnnotationHandlers.onImportAnnotations}
+            onFocusAnnotation={(a) => {
+              const c = annotationCentroid(a);
+              setCenterLat(c.lat);
+              setCenterLon(c.lon);
+            }}
           />
           </div>
 
@@ -1493,6 +1631,8 @@ export default function App() {
                 bullseye={activeBullseye}
                 airbases={acmiMission ? [] : theater.airbases}
                 watchZones={watchZones}
+                annotations={annotations}
+                selectedAnnotationId={selectedAnnotationId}
                 tracks={tracksWithRadii}
                 selectedTrackId={selectedTrackId}
                 selectedTrackIds={selectedTrackIds}
@@ -1517,6 +1657,11 @@ export default function App() {
             airways={acmiMission ? [] : theater.airways}
             airbases={acmiMission ? [] : theater.airbases}
             watchZones={watchZones}
+            annotations={annotations}
+            selectedAnnotationId={selectedAnnotationId}
+            onSelectAnnotation={setSelectedAnnotationId}
+            onAddAnnotation={scopeAnnotationHandlers.onAddAnnotation}
+            onUpdateAnnotation={scopeAnnotationHandlers.onUpdateAnnotation}
             tracks={tracksWithRadii}
             selectedTrackId={selectedTrackId}
             selectedTrackIds={selectedTrackIds}
@@ -1651,6 +1796,12 @@ export default function App() {
           viewport={explorerViewport}
           selectedAirbaseId={explorerAirbaseId}
           watchZonesByTheater={zonesByTheater}
+          annotationsByTheater={annotationsByTheater}
+          selectedAnnotationId={selectedAnnotationId}
+          onSelectAnnotation={setSelectedAnnotationId}
+          annotationHandlersFor={annotationHandlersFor}
+          toolMode={explorerToolMode}
+          onToolModeChange={setExplorerToolMode}
           onTheaterChange={handleExplorerTheaterChange}
           onViewportChange={setExplorerViewport}
           onSelectAirbase={setExplorerAirbaseId}
@@ -1681,6 +1832,72 @@ export default function App() {
         theaters={THEATERS}
         relayPolicy={relayPolicy}
         onSelectServer={handleSelectServer}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        initialQuery={paletteInitialQuery}
+        onClose={() => setPaletteOpen(false)}
+        tracks={tracksWithRadii}
+        trackTags={trackTags}
+        typeTags={typeTags}
+        servers={servers}
+        activeServerId={activeServerId}
+        settings={settings}
+        activeView={activeView}
+        onJumpToTrack={(id) => {
+          const track = tracksRef.current.find((tr) => tr.id === id);
+          if (!track) return;
+          selectSingleTrack(id);
+          setCenterLat(track.lat);
+          setCenterLon(track.lon);
+          setActiveView('SCOPE');
+        }}
+        onOpenTheatreInExplorer={(theaterId) => {
+          handleExplorerTheaterChange(theaterId);
+          setActiveView('EXPLORER');
+        }}
+        onSelectView={setActiveView}
+        onSelectServer={(id) => {
+          handleSelectServer(id);
+          setActiveView('SCOPE');
+        }}
+        onUpdateSettings={handleUpdateSettings}
+        onPictureCall={() => setPictureOpen(true)}
+        onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
+        onOpenTour={handleOpenTour}
+        onClearSelection={clearSelection}
+        onCentreBullseye={() => {
+          if (activeView === 'EXPLORER') {
+            const explorerTheater =
+              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            setExplorerViewport((vp) => ({
+              ...vp,
+              centerLat: explorerTheater.bullseye.lat,
+              centerLon: explorerTheater.bullseye.lon,
+            }));
+          } else {
+            setCenterLat(activeBullseye.lat);
+            setCenterLon(activeBullseye.lon);
+            setActiveView('SCOPE');
+          }
+        }}
+        onZoomFitTheatre={() => {
+          if (activeView === 'EXPLORER') {
+            const explorerTheater =
+              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            setExplorerViewport({
+              centerLat: explorerTheater.centerLat,
+              centerLon: explorerTheater.centerLon,
+              scaleNm: explorerTheater.defaultScaleNmPerScreen,
+            });
+          } else {
+            setCenterLat(theater.centerLat);
+            setCenterLon(theater.centerLon);
+            setScaleNm(theater.defaultScaleNmPerScreen);
+            setActiveView('SCOPE');
+          }
+        }}
       />
 
       <GuidedTour open={tourOpen} onClose={handleCloseTour} onPrepareStep={prepareTourStep} />
