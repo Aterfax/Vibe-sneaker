@@ -382,6 +382,7 @@ describe('operator state persistence', () => {
       typeTags: { 'f-16cm block 50': ['cap'] },
       profiles: [{ id: 'p1', name: 'CAP', tags: ['cap'], warningRadiusNm: 40 }],
       watchedIds: ['blue-1', 'red-1'],
+      groundVisibilityByServer: { 'srv-1': 'friendly' },
     };
     saveOperatorState(state, storage);
     const loaded = loadOperatorState(DEFAULT_SETTINGS, storage);

@@ -1,5 +1,12 @@
 import net from 'node:net';
 
+export interface GroundUnitPolicy {
+  friendly: boolean;
+  enemy: boolean;
+}
+
+export type GroundVisibilityMode = 'all' | 'friendly' | 'enemy' | 'none';
+
 export interface OperatorServerEntry {
   id: string;
   name: string;
@@ -9,6 +16,7 @@ export interface OperatorServerEntry {
   password?: string;
   theaterId: string;
   notes?: string;
+  groundUnits: GroundUnitPolicy;
 }
 
 export interface OperatorWhitelistConfig {
@@ -24,6 +32,9 @@ export interface PublicServerEntry {
   kind: OperatorServerEntry['kind'];
   theaterId: string;
   notes?: string;
+  /** Allowed ground-unit sides; the ceiling a viewer may select within. */
+  groundUnits: GroundUnitPolicy;
+  allowedGroundModes: GroundVisibilityMode[];
 }
 
 export interface PublicRelayPolicy {
@@ -43,6 +54,8 @@ export function toPublicServerList(servers: OperatorServerEntry[]): PublicServer
     kind: server.kind,
     theaterId: server.theaterId,
     ...(server.notes ? { notes: server.notes } : {}),
+    groundUnits: { ...server.groundUnits },
+    allowedGroundModes: allowedGroundModes(server.groundUnits),
   }));
 }
 
@@ -303,6 +316,122 @@ export function getClientIp(
   return remoteAddress || 'unknown';
 }
 
+
+/**
+ * Server-enforced ground-unit visibility.
+ *
+ * The operator may restrict which ground units a server's viewers may see
+ * (e.g. hide enemy SAM/EWR positions on a PvP feed). The policy is a
+ * ceiling: a viewer selects All/Friendly/Enemy/None within it, and the
+ * relay filters that viewer's snapshot and live stream server-side, so
+ * disallowed entities never reach the browser. Air/sea/weapon entities
+ * are unaffected.
+ *
+ * Fail-safe choices:
+ * - Malformed `groundUnits` config denies both sides (fail closed) rather
+ *   than silently allowing everything the operator meant to restrict.
+ * - An entity whose Type has not arrived yet is withheld from restricted
+ *   viewers until classified; position-first deltas must not leak.
+ * - Neutral/unknown-coalition ground units follow the stricter side:
+ *   visible only when both friendly and enemy ground are allowed.
+ */
+export function parseGroundUnitPolicy(raw: unknown): { policy: GroundUnitPolicy; valid: boolean } {
+  if (raw === undefined) return { policy: { friendly: true, enemy: true }, valid: true };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { policy: { friendly: false, enemy: false }, valid: false };
+  }
+  const rec = raw as Record<string, unknown>;
+  const friendly = rec.friendly === undefined ? true : rec.friendly;
+  const enemy = rec.enemy === undefined ? true : rec.enemy;
+  if (typeof friendly !== 'boolean' || typeof enemy !== 'boolean') {
+    return { policy: { friendly: false, enemy: false }, valid: false };
+  }
+  return { policy: { friendly, enemy }, valid: true };
+}
+
+export function allowedGroundModes(policy: GroundUnitPolicy): GroundVisibilityMode[] {
+  const modes: GroundVisibilityMode[] = [];
+  if (policy.friendly && policy.enemy) modes.push('all');
+  if (policy.friendly) modes.push('friendly');
+  if (policy.enemy) modes.push('enemy');
+  modes.push('none');
+  return modes;
+}
+
+export function isGroundVisibilityMode(raw: unknown): raw is GroundVisibilityMode {
+  return raw === 'all' || raw === 'friendly' || raw === 'enemy' || raw === 'none';
+}
+
+/** Effective sides for a viewer: requested mode intersected with policy. */
+export function effectiveGroundPolicy(
+  requested: unknown,
+  policy: GroundUnitPolicy
+): GroundUnitPolicy {
+  const mode: GroundVisibilityMode = isGroundVisibilityMode(requested) ? requested : 'all';
+  return {
+    friendly: policy.friendly && (mode === 'all' || mode === 'friendly'),
+    enemy: policy.enemy && (mode === 'all' || mode === 'enemy'),
+  };
+}
+
+export type GroundClassification =
+  | { kind: 'other' }
+  | { kind: 'unknown' }
+  | { kind: 'ground'; side: 'friendly' | 'enemy' | 'neutral' };
+
+function groundSideFromColor(raw: string | undefined): 'friendly' | 'enemy' | 'neutral' | null {
+  if (!raw) return null;
+  const up = raw.trim().toUpperCase();
+  if (up === 'BLUE' || up === 'CYAN') return 'friendly';
+  if (up === 'RED' || up === 'ORANGE') return 'enemy';
+  if (['GREEN', 'GREY', 'GRAY', 'NEUTRAL', 'WHITE', 'YELLOW'].includes(up)) return 'neutral';
+  return null;
+}
+
+function groundSideFromCoalition(raw: string | undefined): 'friendly' | 'enemy' | 'neutral' {
+  if (!raw) return 'neutral';
+  const up = raw.trim().toUpperCase();
+  // Mirror the client: Color is authoritative, Coalition is a fallback and
+  // is relative to the recorder on some servers, hence only consulted when
+  // Color is absent.
+  if (
+    up.includes('BLUE') || up.includes('BLUFOR') || up.includes('ALLIES') ||
+    up.includes('USA') || up.includes('USAF') || up.includes('USN') || up.includes('CYAN') ||
+    ['US', 'UK', 'GBR', 'FRA', 'FR', 'GER', 'CAN', 'AUS'].includes(up)
+  ) return 'friendly';
+  if (
+    up.includes('RED') || up.includes('REDFOR') || up.includes('OPFOR') ||
+    up.includes('ENEM') || up.includes('USSR') || up.includes('RUSSIA') ||
+    up.includes('IRAN') || up.includes('SYRIA') || up.includes('INSURG') ||
+    up.includes('CHINA') || up.includes('PLA') || ['RU', 'RUS', 'PRK'].includes(up)
+  ) return 'enemy';
+  return 'neutral';
+}
+
+/** Classify an entity from its merged ACMI attributes. */
+export function classifyGroundEntity(attrs: ReadonlyMap<string, string>): GroundClassification {
+  const rawType = attrs.get('Type');
+  if (!rawType) return { kind: 'unknown' };
+  const tokens = new Set(
+    rawType.toUpperCase().split('+').map((s) => s.trim()).filter(Boolean)
+  );
+  if (!tokens.has('GROUND')) return { kind: 'other' };
+  const side =
+    groundSideFromColor(attrs.get('Color')) ?? groundSideFromCoalition(attrs.get('Coalition'));
+  return { kind: 'ground', side };
+}
+
+export function groundClassificationAllowed(
+  classification: GroundClassification,
+  effective: GroundUnitPolicy
+): boolean {
+  if (classification.kind === 'other') return true;
+  if (classification.kind === 'unknown') return false; // withheld until classified
+  if (classification.side === 'friendly') return effective.friendly;
+  if (classification.side === 'enemy') return effective.enemy;
+  return effective.friendly && effective.enemy; // neutral follows stricter side
+}
+
 /**
  * Merged ACMI state snapshot for shared-upstream fan-out.
  *
@@ -486,6 +615,50 @@ export class AcmiSnapshot {
     }
   }
 
+  /** Merged attributes for one entity (copy), or undefined. */
+  entityAttrs(id: string): Map<string, string> | undefined {
+    const attrs = this.entities.get(id);
+    return attrs ? new Map(attrs) : undefined;
+  }
+
+  /** Render one entity's merged state as a single ACMI line, or null. */
+  renderEntity(id: string): string | null {
+    const attrs = this.entities.get(id);
+    if (!attrs || attrs.size === 0) return null;
+    const fields = [...attrs.entries()].map(
+      ([key, value]) => `${key}=${escapeSnapshotValue(value)}`
+    );
+    return `${id},${fields.join(',')}`;
+  }
+
+  /**
+   * Render merged state filtered by ground-visibility policy. Returns the
+   * chunk plus the ids actually sent, so the caller's live filter can seed
+   * its sent-set (removals/reclassifications of unseen entities must be
+   * suppressed, not leaked).
+   */
+  renderFiltered(effective: GroundUnitPolicy): { text: string; sentIds: Set<string> } {
+    const lines: string[] = ['FileType=text/acmi/tacview', `FileVersion=${this.fileVersion}`];
+    if (this.globalProps.size > 0) {
+      const fields = [...this.globalProps.entries()].map(
+        ([key, value]) => `${key}=${escapeSnapshotValue(value)}`
+      );
+      lines.push(`0,${fields.join(',')}`);
+    }
+    if (this.currentTimeSec !== null) lines.push(`#${this.currentTimeSec}`);
+    const sentIds = new Set<string>();
+    for (const [id, attrs] of this.entities) {
+      if (attrs.size === 0) continue;
+      if (!groundClassificationAllowed(classifyGroundEntity(attrs), effective)) continue;
+      const line = this.renderEntity(id);
+      if (line) {
+        lines.push(line);
+        sentIds.add(id);
+      }
+    }
+    return { text: `${lines.join('\n')}\n`, sentIds };
+  }
+
   /** Render merged state as an initial ACMI chunk for a late joiner. */
   render(): string {
     const lines: string[] = [
@@ -507,5 +680,120 @@ export class AcmiSnapshot {
       lines.push(`${id},${fields.join(',')}`);
     }
     return `${lines.join('\n')}\n`;
+  }
+}
+
+/**
+ * Stateful per-subscriber live-chunk filter for restricted viewers.
+ *
+ * The shared upstream chunk is parsed line by line (buffering partial
+ * lines and ACMI continuations across TCP chunks). Each entity's
+ * classification attributes (Type/Color/Coalition) are tracked so late
+ * arrival or mid-stream reclassification is handled: an entity that
+ * becomes disallowed after being sent gets a removal line; one that
+ * becomes allowed is sent as full merged state from the snapshot.
+ * Removals of entities the viewer never saw are suppressed. Event=
+ * fields are stripped (transient, and they reference entity ids).
+ */
+export class GroundVisibilityFilter {
+  private readonly effective: GroundUnitPolicy;
+  private lineBuffer = '';
+  private continuationBuffer = '';
+  private readonly sent = new Set<string>();
+  private readonly classAttrs = new Map<string, Map<string, string>>();
+
+  constructor(effective: GroundUnitPolicy) {
+    this.effective = effective;
+  }
+
+  /** Seed from the hub snapshot; returns the filtered snapshot chunk. */
+  seedFromSnapshot(snapshot: AcmiSnapshot): string {
+    const { text, sentIds } = snapshot.renderFiltered(this.effective);
+    for (const id of sentIds) this.sent.add(id);
+    return text;
+  }
+
+  /** Filter one live upstream chunk. Snapshot must already include it. */
+  filterChunk(text: string, snapshot: AcmiSnapshot): string {
+    this.lineBuffer += text.replace(/\0/g, '');
+    const rawLines = this.lineBuffer.split(/\r?\n/);
+    this.lineBuffer = rawLines.pop() ?? '';
+    if (this.lineBuffer.length > MAX_UPSTREAM_LINE_CHARS) this.lineBuffer = '';
+    const out: string[] = [];
+    for (const rawLine of rawLines) {
+      const merged = this.continuationBuffer ? `${this.continuationBuffer} ${rawLine}` : rawLine;
+      if (hasTrailingUnescapedBackslash(merged)) {
+        this.continuationBuffer = merged.slice(0, -1);
+        continue;
+      }
+      this.continuationBuffer = '';
+      const emitted = this.filterLine(merged.trim(), snapshot);
+      if (emitted) out.push(emitted);
+    }
+    return out.length > 0 ? `${out.join('\n')}\n` : '';
+  }
+
+  private filterLine(line: string, snapshot: AcmiSnapshot): string | null {
+    if (!line) return null;
+    if (
+      line.startsWith('#') ||
+      line.startsWith('FileType=') ||
+      line.startsWith('FileVersion=') ||
+      line.startsWith('XtraLib.') ||
+      line.startsWith('Tacview.')
+    ) {
+      return line;
+    }
+    const parts = splitSnapshotFields(line);
+    const objId = (parts[0] ?? '').trim();
+    if (!objId) return null;
+
+    if (objId.startsWith('-')) {
+      const id = objId.slice(1);
+      this.classAttrs.delete(id);
+      if (this.sent.delete(id)) return line;
+      return null; // never saw it: removal would leak existence
+    }
+
+    if (objId === '0') {
+      // Global line: strip transient Event fields (they reference ids).
+      const fields = parts.slice(1).filter((f) => !f.startsWith('Event='));
+      return fields.length > 0 ? `0,${fields.join(',')}` : null;
+    }
+    if (!/^[0-9a-fA-F]+$/.test(objId)) return null; // unknown format: suppress
+
+    // Track classification attributes across deltas.
+    let attrs = this.classAttrs.get(objId);
+    if (!attrs) {
+      if (this.classAttrs.size >= MAX_SNAPSHOT_ENTITIES) return null;
+      attrs = new Map<string, string>();
+      this.classAttrs.set(objId, attrs);
+    }
+    for (let i = 1; i < parts.length; i++) {
+      const field = parts[i]!;
+      const eq = field.indexOf('=');
+      if (eq === -1) continue;
+      const key = field.slice(0, eq).trim();
+      if (key === 'Type' || key === 'Color' || key === 'Coalition') {
+        attrs.set(key, field.slice(eq + 1));
+      }
+    }
+
+    const allowed = groundClassificationAllowed(
+      classifyGroundEntity(attrs),
+      this.effective
+    );
+    if (!allowed) {
+      if (this.sent.delete(objId)) return `-${objId}`;
+      return null;
+    }
+    const cleanFields = parts.slice(1).filter((f) => !f.startsWith('Event='));
+    if (this.sent.has(objId)) {
+      return cleanFields.length > 0 ? `${objId},${cleanFields.join(',')}` : null;
+    }
+    // Newly visible (first sighting or reclassification): send full merged
+    // state so the client gets position + identity atomically.
+    this.sent.add(objId);
+    return snapshot.renderEntity(objId) ?? `${objId},${cleanFields.join(',')}`;
   }
 }

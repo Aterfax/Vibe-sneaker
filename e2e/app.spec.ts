@@ -389,6 +389,50 @@ test.describe('Linesman GCI end to end', () => {
     await expect(inspectorButton).toHaveAttribute('aria-expanded', 'false');
   });
 
+  test('ground visibility selector is constrained by server policy and persists', async ({
+    page,
+  }) => {
+    await page.route('**/api/tacview/servers', (route) =>
+      route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          servers: [
+            {
+              id: 'srv-local-sim',
+              name: 'Local Simulation',
+              kind: 'LOCAL_SIM',
+              theaterId: 'caucasus',
+              groundUnits: { friendly: true, enemy: false },
+              allowedGroundModes: ['friendly', 'none'],
+            },
+          ],
+          policy: { mode: 'strict', allowPrivate: false },
+        }),
+      })
+    );
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: /Layers & Zones/ }).click();
+    await expect(page.getByText('Ground Units', { exact: true })).toBeVisible();
+    const all = page.getByRole('button', { name: 'All', exact: true });
+    const friendly = page.getByRole('button', { name: 'Friendly', exact: true });
+    const enemy = page.getByRole('button', { name: 'Enemy', exact: true });
+    const none = page.getByRole('button', { name: 'None', exact: true });
+    await expect(all).toBeDisabled();
+    await expect(enemy).toBeDisabled();
+    await expect(friendly).toBeEnabled();
+    // Default clamps to the most permissive allowed mode.
+    await expect(friendly).toHaveAttribute('aria-pressed', 'true');
+    await none.click();
+    await expect(none).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: /Layers & Zones/ }).click();
+    await expect(page.getByRole('button', { name: 'None', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  });
+
   test('interface tour walks the views and restores the starting view', async ({ page }) => {
     await gotoLocalSim(page);
     // Start from the roster so view restoration is observable.
@@ -400,7 +444,7 @@ test.describe('Linesman GCI end to end', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Welcome to Linesman GCI' })).toBeVisible();
-    await expect(dialog.getByText('1 / 14')).toBeVisible();
+    await expect(dialog.getByText('1 / 15')).toBeVisible();
 
     // Step through to Layers: the tour switches view and panel tab itself.
     for (let i = 0; i < 6; i++) {
@@ -409,12 +453,20 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByRole('heading', { name: 'Layers, zones and profiles' })).toBeVisible();
     await expect(page.getByText('Base Map Layer')).toBeVisible();
 
-    // Back returns to Contacts; arrow keys work too.
+    // Next step covers the server-enforced ground-unit selector.
+    await dialog.getByRole('button', { name: /Next/ }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Ground unit visibility' })
+    ).toBeVisible();
+    await expect(page.getByText('Ground Units', { exact: true })).toBeVisible();
+
+    // Back returns through Layers to Contacts; arrow keys work too.
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();
 
     // Walk the rest: inspector, roster and threat views are shown in turn.
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       await dialog.getByRole('button', { name: /Next/ }).click();
     }
     await expect(page.getByRole('heading', { name: 'Threat Matrix', exact: true })).toBeVisible();

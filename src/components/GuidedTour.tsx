@@ -10,6 +10,7 @@ export type TourStepId =
   | 'tools'
   | 'contacts'
   | 'layers'
+  | 'ground-visibility'
   | 'inspector'
   | 'roster'
   | 'threats'
@@ -70,6 +71,12 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Layers, zones and profiles',
     body: 'This tab controls the picture: basemap (including a 3D terrain layer with tracks at altitude) and overlays, track icons and labels, trail length, data-block density and coordinate format (DDM, DMS or MGRS). It also holds your watch bubbles and tag profiles, which turn tags into default warning and threat rings.',
     target: 'left-panel',
+  },
+  {
+    id: 'ground-visibility',
+    title: 'Ground unit visibility',
+    body: 'Choose which ground units to show: All, Friendly, Enemy or None. This is enforced by the server, not just hidden in your browser — a server operator can deny a side entirely (for example enemy SAM and EWR positions on a PvP feed), and options beyond that policy are greyed out. Your choice is remembered per server.',
+    target: 'ground-visibility',
   },
   {
     id: 'inspector',

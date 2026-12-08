@@ -59,6 +59,7 @@ describe('public roster redaction', () => {
         password: 'hunter2',
         theaterId: 'caucasus',
         notes: 'public note',
+        groundUnits: { friendly: true, enemy: false },
       },
     ]);
     assert.deepEqual(entry, {
@@ -67,6 +68,8 @@ describe('public roster redaction', () => {
       kind: 'TACVIEW_ACMI',
       theaterId: 'caucasus',
       notes: 'public note',
+      groundUnits: { friendly: true, enemy: false },
+      allowedGroundModes: ['friendly', 'none'],
     });
   });
 

@@ -19,6 +19,7 @@ import {
   WatchZone,
   WatchZoneShape,
   CoordinateFormat,
+  GroundVisibilityMode,
   TagProfile,
 } from '../types/gci';
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
@@ -52,6 +53,9 @@ interface LeftControlPanelProps {
   onWatchBubbleShapeChange: (shape: WatchZoneShape) => void;
   onToggleWatchTrack: (id: string) => void;
   onUpdateSettings: (patch: Partial<ScopeSettings>) => void;
+  groundMode: GroundVisibilityMode;
+  allowedGroundModes?: GroundVisibilityMode[];
+  onGroundModeChange: (mode: GroundVisibilityMode) => void;
   onToggleWatchZone: (id: string) => void;
   onUpdateWatchZone: (id: string, patch: Partial<WatchZone>) => void;
   onDeleteWatchZone: (id: string) => void;
@@ -81,6 +85,9 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   onWatchBubbleShapeChange,
   onToggleWatchTrack,
   onUpdateSettings,
+  groundMode,
+  allowedGroundModes,
+  onGroundModeChange,
   onToggleWatchZone,
   onUpdateWatchZone,
   onDeleteWatchZone,
@@ -432,6 +439,44 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
                 <span className="w-2.5 h-2.5 bg-[#15803D] dark:bg-[#34D399] shrink-0" />
                 <span className="font-medium text-slate-800 dark:text-slate-200 truncate">Neutral</span>
               </div>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800" data-tour="ground-visibility">
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mb-1">
+              Ground Units
+            </h3>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400 mb-2">
+              Server-enforced: options beyond this server's policy are unavailable.
+            </p>
+            <div className="grid grid-cols-4 gap-1 p-1 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              {(
+                [
+                  ['all', 'All'],
+                  ['friendly', 'Friendly'],
+                  ['enemy', 'Enemy'],
+                  ['none', 'None'],
+                ] as [GroundVisibilityMode, string][]
+              ).map(([mode, label]) => {
+                const allowed = !allowedGroundModes || allowedGroundModes.includes(mode);
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={!allowed}
+                    onClick={() => onGroundModeChange(mode)}
+                    aria-pressed={groundMode === mode}
+                    title={allowed ? label : `${label} ground units are disabled by this server`}
+                    className={`py-1 text-[11px] font-medium rounded transition-colors ${
+                      groundMode === mode
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    } ${allowed ? '' : 'opacity-40 cursor-not-allowed line-through'}`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
