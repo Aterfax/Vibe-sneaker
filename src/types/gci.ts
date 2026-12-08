@@ -278,3 +278,51 @@ export interface RelayPolicy {
   mode: 'strict' | 'open';
   allowPrivate: boolean;
 }
+
+/** A saved scope/explorer viewport: centre plus width in NM. */
+export interface OperatorViewport {
+  centerLat: number;
+  centerLon: number;
+  scaleNm: number;
+}
+
+/**
+ * A saved operator profile snapshot: the whole console setup at save
+ * time. Deliberately excludes the scratch pad (free-form notes the
+ * operator may not want cloned into shared profiles) and watched-track
+ * ids (live track ids are meaningless in a later session/feed).
+ * Watch-zone breach state is derived live and never stored.
+ */
+export interface OperatorProfileSnapshot {
+  settings: ScopeSettings;
+  /** Feed the profile was saved on; null when saved with no feed. */
+  serverId: string | null;
+  scopeViewport: OperatorViewport;
+  explorer: {
+    theaterId: string;
+    viewport: OperatorViewport;
+  };
+  watchZonesByTheater: Record<string, WatchZone[]>;
+  annotationsByTheater: Record<string, Annotation[]>;
+  trackRadiiByTheater: Record<string, Record<string, TrackRadiusConfig>>;
+  trackTagsByTheater: Record<string, Record<string, string[]>>;
+  typeTags: Record<string, string[]>;
+  tagProfiles: TagProfile[];
+  groundVisibilityByServer: Record<string, GroundVisibilityMode>;
+}
+
+/** A named, saved operator profile (client-side only). */
+export interface OperatorProfile {
+  id: string;
+  name: string;
+  /** Epoch milliseconds. */
+  createdAt: number;
+  /** Epoch milliseconds; bumped when the snapshot or name changes. */
+  updatedAt: number;
+  /**
+   * Opt-in: when the operator manually switches to this server, load
+   * this profile. Null/absent means never auto-load (the default).
+   */
+  autoLoadForServerId?: string | null;
+  snapshot: OperatorProfileSnapshot;
+}

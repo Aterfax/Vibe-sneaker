@@ -145,7 +145,7 @@ export function sanitizeWatchZone(raw: unknown): WatchZone | null {
   };
 }
 
-function sanitizeZonesByTheater(raw: unknown): Record<string, WatchZone[]> {
+export function sanitizeZonesByTheater(raw: unknown): Record<string, WatchZone[]> {
   if (!isRecord(raw)) return {};
   const out: Record<string, WatchZone[]> = {};
   for (const [theaterId, zones] of Object.entries(raw)) {
@@ -161,7 +161,7 @@ function sanitizeZonesByTheater(raw: unknown): Record<string, WatchZone[]> {
   return out;
 }
 
-function sanitizeAnnotationsByTheater(raw: unknown): Record<string, Annotation[]> {
+export function sanitizeAnnotationsByTheater(raw: unknown): Record<string, Annotation[]> {
   if (!isRecord(raw)) return {};
   const out: Record<string, Annotation[]> = {};
   for (const [theaterId, annotations] of Object.entries(raw)) {
@@ -171,7 +171,7 @@ function sanitizeAnnotationsByTheater(raw: unknown): Record<string, Annotation[]
   return out;
 }
 
-function sanitizeRadiiByTheater(
+export function sanitizeRadiiByTheater(
   raw: unknown
 ): Record<string, Record<string, TrackRadiusConfig>> {
   if (!isRecord(raw)) return {};
@@ -195,7 +195,7 @@ function sanitizeRadiiByTheater(
   return out;
 }
 
-function sanitizeTagsByTheater(
+export function sanitizeTagsByTheater(
   raw: unknown
 ): Record<string, Record<string, string[]>> {
   if (!isRecord(raw)) return {};
@@ -218,7 +218,7 @@ function sanitizeTagsByTheater(
   return out;
 }
 
-function sanitizeTypeTags(raw: unknown): Record<string, string[]> {
+export function sanitizeTypeTags(raw: unknown): Record<string, string[]> {
   if (!isRecord(raw)) return {};
   const out: Record<string, string[]> = {};
   for (const [type, tags] of Object.entries(raw)) {
@@ -236,7 +236,7 @@ function sanitizeTypeTags(raw: unknown): Record<string, string[]> {
   return out;
 }
 
-function sanitizeProfiles(raw: unknown): TagProfile[] {
+export function sanitizeTagProfiles(raw: unknown): TagProfile[] {
   if (!Array.isArray(raw)) return [];
   const out: TagProfile[] = [];
   for (const item of raw.slice(0, MAX_PROFILES)) {
@@ -296,7 +296,7 @@ export function loadOperatorState(
       trackRadiiByTheater: sanitizeRadiiByTheater(parsed.trackRadiiByTheater),
       trackTagsByTheater: sanitizeTagsByTheater(parsed.trackTagsByTheater),
       typeTags: sanitizeTypeTags(parsed.typeTags),
-      profiles: sanitizeProfiles(parsed.profiles),
+      profiles: sanitizeTagProfiles(parsed.profiles),
       groundVisibilityByServer: sanitizeGroundVisibility(parsed.groundVisibilityByServer),
       watchedIds: Array.isArray(parsed.watchedIds)
         ? parsed.watchedIds
@@ -344,7 +344,7 @@ export function saveOperatorState(state: OperatorState, storage?: StorageLike | 
   return serialized;
 }
 
-function safeLocalStorage(): StorageLike | null {
+export function safeLocalStorage(): StorageLike | null {
   try {
     return typeof localStorage !== 'undefined' ? localStorage : null;
   } catch {
@@ -364,7 +364,7 @@ export function applyWatchedIds(tracks: RadarTrack[], watchedIds: ReadonlySet<st
   });
 }
 
-function sanitizeGroundVisibility(raw: unknown): Record<string, GroundVisibilityMode> {
+export function sanitizeGroundVisibility(raw: unknown): Record<string, GroundVisibilityMode> {
   if (!isRecord(raw)) return {};
   const out: Record<string, GroundVisibilityMode> = {};
   for (const [serverId, mode] of Object.entries(raw).slice(0, 100)) {

@@ -14,6 +14,7 @@ export type PaletteGroup =
   | 'Views'
   | 'Theatres'
   | 'Servers'
+  | 'Operator profiles'
   | 'Layers & settings'
   | 'Keyboard shortcuts';
 
@@ -24,6 +25,7 @@ export const PALETTE_GROUP_ORDER: PaletteGroup[] = [
   'Views',
   'Theatres',
   'Servers',
+  'Operator profiles',
   'Layers & settings',
   'Keyboard shortcuts',
 ];
