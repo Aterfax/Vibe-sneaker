@@ -11,6 +11,9 @@ import type { ErrorRequestHandler, NextFunction, Request, Response } from 'expre
 import {
   AcmiSnapshot,
   AttemptRateLimiter,
+  GroundVisibilityFilter,
+  effectiveGroundPolicy,
+  parseGroundUnitPolicy,
   getClientIp,
   isHostAndPortWhitelisted,
   isPrivateOrRestrictedIp,
@@ -19,6 +22,7 @@ import {
   sanitizeHostInput,
   toPublicRelayPolicy,
   toPublicServerList,
+  type GroundUnitPolicy,
   type OperatorServerEntry,
   type OperatorWhitelistConfig,
 } from './server-utils.ts';
@@ -181,6 +185,14 @@ function loadOperatorConfig(): OperatorConfig {
       }
       seenIds.add(id);
 
+      const { policy: groundUnits, valid: groundUnitsValid } = parseGroundUnitPolicy(
+        rec.groundUnits
+      );
+      if (!groundUnitsValid) {
+        console.warn(
+          `Server "${id}" has malformed groundUnits config; denying all ground units for it (fail closed).`
+        );
+      }
       if (kind === 'LOCAL_SIM') {
         servers.push({
           id,
@@ -188,6 +200,7 @@ function loadOperatorConfig(): OperatorConfig {
           kind,
           theaterId,
           notes: typeof rec.notes === 'string' ? rec.notes : undefined,
+          groundUnits,
         });
       } else {
         const host = sanitizeHostInput(rec.host);
@@ -202,6 +215,7 @@ function loadOperatorConfig(): OperatorConfig {
           password: typeof rec.password === 'string' ? rec.password : undefined,
           theaterId,
           notes: typeof rec.notes === 'string' ? rec.notes : undefined,
+          groundUnits,
         });
       }
     }
@@ -313,6 +327,8 @@ async function startServer(): Promise<void> {
   // ---------------------------------------------------------------------------
   interface Subscriber {
     res: Response;
+    /** Null when unrestricted (both sides allowed): exact legacy path. */
+    groundFilter: GroundVisibilityFilter | null;
     clientIp: string;
     clientKey: string;
     hub: UpstreamHub;
@@ -328,6 +344,7 @@ async function startServer(): Promise<void> {
 
   interface UpstreamHub {
     serverId: string;
+    groundUnits: GroundUnitPolicy;
     name: string;
     host: string;
     port: number;
@@ -389,11 +406,23 @@ async function startServer(): Promise<void> {
 
   const broadcastChunk = (hub: UpstreamHub, chunkText: string): void => {
     if (!chunkText) return;
-    const payload = `event: acmi\ndata: ${JSON.stringify({ chunk: chunkText })}\n\n`;
+    let sharedPayload: string | null = null;
     for (const sub of [...hub.subscribers]) {
-      if (sub.headersSent) sub.writeRaw(payload);
+      if (!sub.headersSent) continue;
+      if (!sub.groundFilter) {
+        sharedPayload ??= `event: acmi\ndata: ${JSON.stringify({ chunk: chunkText })}\n\n`;
+        sub.writeRaw(sharedPayload);
+      } else {
+        const filtered = sub.groundFilter.filterChunk(chunkText, hub.snapshot);
+        if (filtered) {
+          sub.writeRaw(`event: acmi\ndata: ${JSON.stringify({ chunk: filtered })}\n\n`);
+        }
+      }
     }
   };
+
+  const snapshotChunkFor = (hub: UpstreamHub, sub: Subscriber): string =>
+    sub.groundFilter ? sub.groundFilter.seedFromSnapshot(hub.snapshot) : hub.snapshot.render();
 
   const startUpstream = (hub: UpstreamHub, resolvedIp: string, resolvedFamily: number): void => {
     const socket = net.createConnection({ host: resolvedIp, port: hub.port, family: resolvedFamily });
@@ -449,14 +478,14 @@ async function startServer(): Promise<void> {
             return;
           }
           hub.initialBuffer = '';
-          // Every waiting viewer starts from the same merged snapshot;
-          // live chunks follow from the next upstream data event.
-          const snapshotChunk = hub.snapshot.render();
+          // Every waiting viewer starts from the merged snapshot (filtered
+          // per viewer when ground visibility is restricted); live chunks
+          // follow from the next upstream data event.
           for (const sub of [...hub.subscribers]) {
             if (!sub.headersSent) {
               sub.sendHeaders();
               sub.writeRaw(
-                `event: acmi\ndata: ${JSON.stringify({ chunk: snapshotChunk })}\n\n`
+                `event: acmi\ndata: ${JSON.stringify({ chunk: snapshotChunkFor(hub, sub) })}\n\n`
               );
             }
           }
@@ -674,11 +703,38 @@ async function startServer(): Promise<void> {
 
     // Join the existing hub for this server, or create it. This block is
     // synchronous, so concurrent viewers cannot race into two upstreams.
+    // Viewer-selected ground visibility, clamped to the operator ceiling.
+    // Requesting more than the policy allows is never honoured.
+    const requestedGround = req.body?.groundUnits ?? req.query.groundUnits;
+    const effectiveGround = effectiveGroundPolicy(requestedGround, targetServer.groundUnits);
+    const groundFilter =
+      effectiveGround.friendly && effectiveGround.enemy
+        ? null
+        : new GroundVisibilityFilter(effectiveGround);
+
     let hub = upstreamHubs.get(serverId);
+    if (
+      hub &&
+      (hub.groundUnits.friendly !== targetServer.groundUnits.friendly ||
+        hub.groundUnits.enemy !== targetServer.groundUnits.enemy)
+    ) {
+      // Operator changed the visibility policy: existing viewers were
+      // admitted under the old ceiling, so drain the hub rather than let
+      // a tightened policy leak through established subscriptions.
+      console.warn(
+        `Tacview relay: "${targetServer.name}" ground-unit policy changed; restarting upstream.`
+      );
+      closeHub(hub, {
+        status: 503,
+        publicError: 'Server configuration changed. Reconnect.',
+      });
+      hub = undefined;
+    }
     const isNewHub = hub === undefined;
     if (!hub) {
       hub = {
         serverId,
+        groundUnits: { ...targetServer.groundUnits },
         name: targetServer.name,
         host,
         port,
@@ -715,6 +771,7 @@ async function startServer(): Promise<void> {
 
     const subscriber: Subscriber = {
       res,
+      groundFilter,
       clientIp,
       clientKey,
       hub,
@@ -803,7 +860,7 @@ async function startServer(): Promise<void> {
       // so no upstream chunk can interleave between snapshot and subscribe.
       subscriber.sendHeaders();
       subscriber.writeRaw(
-        `event: acmi\ndata: ${JSON.stringify({ chunk: hub.snapshot.render() })}\n\n`
+        `event: acmi\ndata: ${JSON.stringify({ chunk: snapshotChunkFor(hub, subscriber) })}\n\n`
       );
     } else if (isNewHub) {
       void resolveAndStartUpstream(hub, cfg.whitelist.allowPrivate);

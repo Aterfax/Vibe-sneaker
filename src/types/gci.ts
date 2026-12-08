@@ -234,12 +234,22 @@ export type ServerConnectionKind = 'LOCAL_SIM' | 'TACVIEW_ACMI';
  * Public roster entry as served to browsers. Endpoint host/port and any
  * password stay on the server; clients select by id only.
  */
+export type GroundVisibilityMode = 'all' | 'friendly' | 'enemy' | 'none';
+
+export interface GroundUnitPolicy {
+  friendly: boolean;
+  enemy: boolean;
+}
+
 export interface TargetServerProfile {
   id: string;
   name: string;
   kind: ServerConnectionKind;
   theaterId: string;
   notes?: string;
+  /** Server-enforced ceiling for ground-unit visibility. */
+  groundUnits?: GroundUnitPolicy;
+  allowedGroundModes?: GroundVisibilityMode[];
 }
 
 export type ServerConnectionState = 'LOCAL' | 'CONNECTING' | 'CONNECTED' | 'ERROR';

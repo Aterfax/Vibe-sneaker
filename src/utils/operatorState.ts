@@ -1,4 +1,5 @@
 import {
+  GroundVisibilityMode,
   RadarTrack,
   ScopeSettings,
   TagProfile,
@@ -24,6 +25,8 @@ export interface OperatorState {
   typeTags: Record<string, string[]>;
   profiles: TagProfile[];
   watchedIds: string[];
+  /** Viewer-selected ground visibility per server id (clamped to policy). */
+  groundVisibilityByServer: Record<string, GroundVisibilityMode>;
 }
 
 // Legacy storage key retained across the Linesman rename so saved state survives.
@@ -255,6 +258,7 @@ export function emptyOperatorState(defaults: ScopeSettings): OperatorState {
     typeTags: {},
     profiles: [],
     watchedIds: [],
+    groundVisibilityByServer: {},
   };
 }
 
@@ -277,6 +281,7 @@ export function loadOperatorState(
       trackTagsByTheater: sanitizeTagsByTheater(parsed.trackTagsByTheater),
       typeTags: sanitizeTypeTags(parsed.typeTags),
       profiles: sanitizeProfiles(parsed.profiles),
+      groundVisibilityByServer: sanitizeGroundVisibility(parsed.groundVisibilityByServer),
       watchedIds: Array.isArray(parsed.watchedIds)
         ? parsed.watchedIds
             .filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -307,6 +312,7 @@ export function serializeOperatorState(state: OperatorState): string {
     typeTags: state.typeTags,
     profiles: state.profiles.slice(0, MAX_PROFILES),
     watchedIds: state.watchedIds.slice(0, MAX_WATCHED_IDS),
+    groundVisibilityByServer: state.groundVisibilityByServer,
   });
 }
 
@@ -339,4 +345,34 @@ export function applyWatchedIds(tracks: RadarTrack[], watchedIds: ReadonlySet<st
     const watched = watchedIds.has(t.id);
     return t.watched === watched ? t : { ...t, watched };
   });
+}
+
+function sanitizeGroundVisibility(raw: unknown): Record<string, GroundVisibilityMode> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, GroundVisibilityMode> = {};
+  for (const [serverId, mode] of Object.entries(raw).slice(0, 100)) {
+    if (mode === 'all' || mode === 'friendly' || mode === 'enemy' || mode === 'none') {
+      out[serverId.slice(0, 80)] = mode;
+    }
+  }
+  return out;
+}
+
+/** Clamp a stored/selected mode to a server's allowed modes (max allowed). */
+export function clampGroundMode(
+  mode: GroundVisibilityMode | undefined,
+  allowed: readonly GroundVisibilityMode[] | undefined
+): GroundVisibilityMode {
+  const modes = allowed && allowed.length > 0 ? allowed : (['all', 'friendly', 'enemy', 'none'] as const);
+  if (mode && modes.includes(mode)) return mode;
+  // No stored choice, or stored 'all' on a restricted server: take the
+  // most permissive allowed mode. A stored single-side choice that the
+  // server no longer allows falls to 'none' rather than silently
+  // flipping to the other side.
+  if (!mode || mode === 'all') {
+    for (const candidate of ['all', 'friendly', 'enemy', 'none'] as const) {
+      if (modes.includes(candidate)) return candidate;
+    }
+  }
+  return 'none';
 }

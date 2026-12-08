@@ -242,6 +242,21 @@ enforces:
   buffering without bound or stalling the shared feed, and the upstream
   closes shortly after the last viewer leaves.
 
+Each roster entry may also set `groundUnits: { "friendly": bool,
+"enemy": bool }` (both default `true`) to restrict which ground units
+viewers of that server may see — for example
+`"groundUnits": { "friendly": true, "enemy": false }` hides enemy SAM/EWR
+positions on a PvP feed. This is enforced in the relay, not the browser:
+each viewer's snapshot and live stream are filtered server-side, so
+disallowed entities never reach the client. Viewers pick All / Friendly /
+Enemy / None in the Layers tab within the server's policy (options beyond
+it are disabled; the choice is remembered per server). Neutral or
+unknown-coalition ground units are shown only when both sides are
+allowed, entities are withheld until their type is known, and malformed
+`groundUnits` config fails closed (both sides denied) with a server log
+warning. Air, sea and weapon entities are unaffected. Local simulation
+and imported recordings apply the same selector client-side.
+
 Each roster entry's `theaterId` selects the scope's theatre data (centre,
 bullseye, magnetic variation, airbases). Valid ids: `caucasus`,
 `persian-gulf`, `syria`, `afghanistan`, `falklands`, `kola`, `marianas`,

@@ -29,6 +29,7 @@ import {
   TargetServerProfile,
   TheaterData,
   TrackProximityAlert,
+  GroundVisibilityMode,
   TrackRadiusConfig,
   WatchZone,
   WatchZoneShape,
@@ -37,6 +38,7 @@ import { StreamingAcmiSession } from './utils/acmiParser';
 import { formatAcmiZulu, formatLocalTime, formatUtcZulu, nowUtcZulu } from './utils/clock';
 import {
   applyWatchedIds,
+  clampGroundMode,
   loadOperatorState,
   saveOperatorState,
   serializeOperatorState,
@@ -365,6 +367,9 @@ export default function App() {
     INITIAL_OPERATOR_STATE.typeTags
   );
   const [profiles, setProfiles] = useState<TagProfile[]>(INITIAL_OPERATOR_STATE.profiles);
+  const [groundVisibilityByServer, setGroundVisibilityByServer] = useState(
+    INITIAL_OPERATOR_STATE.groundVisibilityByServer
+  );
   const [watchedIds, setWatchedIds] = useState<Set<string>>(seededWatchedIds);
 
   const watchZones = useMemo(
@@ -443,6 +448,19 @@ export default function App() {
 
   // ACMI playback state
   const [acmiMission, setAcmiMission] = useState<AcmiMission | null>(null);
+  // Effective ground visibility: stored choice clamped to the active
+  // server's server-enforced ceiling. ACMI imports are local files, so
+  // all modes are available there (client-side filtering only).
+  const groundMode: GroundVisibilityMode = clampGroundMode(
+    groundVisibilityByServer[activeServerId],
+    acmiMission ? undefined : activeServer.allowedGroundModes
+  );
+  const handleGroundModeChange = useCallback(
+    (mode: GroundVisibilityMode) => {
+      setGroundVisibilityByServer((prev) => ({ ...prev, [activeServerId]: mode }));
+    },
+    [activeServerId]
+  );
   const [acmiTimeSec, setAcmiTimeSec] = useState<number>(0);
 
   // Hack Timers
@@ -525,6 +543,7 @@ export default function App() {
         setMobilePanel(window.innerWidth < 768 ? 'left' : null);
         break;
       case 'layers':
+      case 'ground-visibility':
         setActiveView('SCOPE');
         setLeftTab('LAYERS');
         setMobilePanel(window.innerWidth < 768 ? 'left' : null);
@@ -568,13 +587,14 @@ export default function App() {
       typeTags,
       profiles,
       watchedIds: [...watchedIds],
+      groundVisibilityByServer,
     };
     const serialized = serializeOperatorState(state);
     if (serialized !== lastSavedOperatorStateRef.current) {
       lastSavedOperatorStateRef.current = serialized;
       saveOperatorState(state);
     }
-  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, typeTags, profiles, watchedIds]);
+  }, [settings, zonesByTheater, radiiByTheater, tagsByTheater, typeTags, profiles, watchedIds, groundVisibilityByServer]);
 
   // Real wall clock, always ticking: drives the ZULU and LOCAL clocks in
   // every mode. The MISSION clock is separate (feed/sim/recording time).
@@ -712,6 +732,7 @@ export default function App() {
           body: JSON.stringify({
             serverId: activeServer.id,
             clientId: getClientTabId(),
+            groundUnits: groundMode,
           }),
           signal: controller.signal,
         });
@@ -826,7 +847,7 @@ export default function App() {
       if (flushTimer) clearTimeout(flushTimer);
       controller.abort();
     };
-  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones, rosterLoaded]);
+  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones, rosterLoaded, groundMode]);
 
   // Load ACMI mission
   const handleLoadAcmi = useCallback((mission: AcmiMission) => {
@@ -974,7 +995,15 @@ export default function App() {
   // Both live outside the track objects, which telemetry replaces wholesale.
   const tracksWithRadii = useMemo(
     () =>
-      applyWatchedIds(tracks, watchedIds).map((t) => {
+      applyWatchedIds(tracks, watchedIds)
+        .filter((t) => {
+          if (t.domain !== 'GROUND' || groundMode === 'all') return true;
+          if (groundMode === 'none') return false;
+          if (t.coalition === 'BLUE') return groundMode === 'friendly';
+          if (t.coalition === 'RED') return groundMode === 'enemy';
+          return false; // neutral ground follows the stricter side
+        })
+        .map((t) => {
         const cfg = effectiveRadii(
           trackRadii[t.id],
           effectiveTags(trackTags[t.id] ?? [], t.type, typeTags),
@@ -987,7 +1016,7 @@ export default function App() {
           threatRadiusNm: cfg.threatRadiusNm,
         };
       }),
-    [tracks, trackRadii, trackTags, typeTags, profiles, watchedIds]
+    [tracks, trackRadii, trackTags, typeTags, profiles, watchedIds, groundMode]
   );
 
   // Evaluate Sneaker-aligned Warning Radius (WR) & Threat Radius (TR)
@@ -1433,6 +1462,9 @@ export default function App() {
             onWatchBubbleShapeChange={setWatchBubbleShape}
             onToggleWatchTrack={handleToggleWatchTrack}
             onUpdateSettings={handleUpdateSettings}
+            groundMode={groundMode}
+            allowedGroundModes={acmiMission ? undefined : activeServer.allowedGroundModes}
+            onGroundModeChange={handleGroundModeChange}
             onToggleWatchZone={(id) =>
               setWatchZones((prev) =>
                 prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
