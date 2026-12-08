@@ -12,6 +12,7 @@ export type TourStepId =
   | 'contacts'
   | 'layers'
   | 'ground-visibility'
+  | 'operator-profiles'
   | 'inspector'
   | 'roster'
   | 'threats'
@@ -77,7 +78,7 @@ export const TOUR_STEPS: TourStep[] = [
   },
   {
     id: 'layers',
-    title: 'Layers, zones and profiles',
+    title: 'Layers, zones and tag profiles',
     body: 'This tab controls the picture: basemap (including a 3D terrain layer with tracks at altitude) and overlays, track icons and labels, trail length, data-block density and coordinate format (DDM, DMS or MGRS). It also holds your watch bubbles and tag profiles, which turn tags into default warning and threat rings.',
     target: 'left-panel',
   },
@@ -86,6 +87,13 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Ground unit visibility',
     body: 'Choose which ground units to show: All, Friendly, Enemy or None. This is enforced by the server, not just hidden in your browser — a server operator can deny a side entirely (for example enemy SAM and EWR positions on a PvP feed), and options beyond that policy are greyed out. Your choice is remembered per server.',
     target: 'ground-visibility',
+  },
+  {
+    id: 'operator-profiles',
+    title: 'Operator profiles',
+    body: 'Save the whole console setup as a named operator profile: settings, feed, scope and Map Explorer viewports, watch zones, annotations, tags, rings and ground visibility, all stored in this browser. Load one here or from the command palette, mark one as the default to load on startup, or opt a profile into auto-loading when you switch to a particular server. Profiles export and import as JSON; the scratch pad and watched tracks are deliberately not included. A dot in the header marks unsaved changes to the active profile.',
+    tip: 'Not to be confused with tag profiles below, which only turn tags into warning/threat rings.',
+    target: 'operator-profiles',
   },
   {
     id: 'inspector',
@@ -120,7 +128,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'palette',
     title: 'Command palette',
-    body: 'Press Ctrl+K (or the Jump to… button) for a keyboard-first palette: jump straight to a track by callsign, type or @tag, open any theatre in the Map Explorer, switch view or feed, change map layer — including the 3D terrain layer — toggle overlays, or run actions like Picture Call. Arrow keys and Enter drive it; ? lists every keyboard shortcut.',
+    body: 'Press Ctrl+K (or the Jump to… button) for a keyboard-first palette: jump straight to a track by callsign, type or @tag, open any theatre in the Map Explorer, switch view or feed, change map layer — including the 3D terrain layer — toggle overlays, load a saved operator profile, or run actions like Picture Call. Arrow keys and Enter drive it; ? lists every keyboard shortcut.',
     tip: 'Theatre results open in Map Explorer, so browsing never disturbs your live picture.',
     target: 'command-palette',
   },
@@ -133,7 +141,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'finish',
     title: 'You are set',
-    body: 'Your settings, tags, profiles, watch zones and notes persist in this browser between visits and server switches. Reopen this tour any time from the Tour button at the top right.',
+    body: 'Your settings, tags, tag profiles, operator profiles, watch zones and notes persist in this browser between visits and server switches. Reopen this tour any time from the Tour button at the top right.',
     target: 'tour-button',
   },
 ];

@@ -57,6 +57,17 @@ describe('command palette scoring', () => {
     // Exact title match wins its group; non-matches are excluded.
     assert.equal(groups[1].items[0].id, 'theatre');
     assert.equal(searchPaletteItems(items, '').length, 4);
+
+    // Operator profiles sit between Servers and Layers & settings.
+    const profileItems: PaletteItem[] = [
+      { id: 'layer2', group: 'Layers & settings', title: 'Profile layer' },
+      { id: 'load', group: 'Operator profiles', title: 'Load profile: GAW' },
+      { id: 'server2', group: 'Servers', title: 'Profile server' },
+    ];
+    assert.deepEqual(
+      searchPaletteItems(profileItems, 'profile').map((g) => g.group),
+      ['Servers', 'Operator profiles', 'Layers & settings']
+    );
     assert.equal(searchPaletteItems(items, 'no-such-thing').length, 0);
   });
 

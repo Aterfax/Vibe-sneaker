@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   Crosshair,
   Globe2,
   Keyboard,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { THEATERS } from '../data/theaters/index';
 import type {
+  OperatorProfile,
   RadarTrack,
   ScopeSettings,
   TargetServerProfile,
@@ -54,6 +56,10 @@ export interface CommandPaletteProps {
   onClearSelection: () => void;
   onCentreBullseye: () => void;
   onZoomFitTheatre: () => void;
+  operatorProfiles: OperatorProfile[];
+  activeOperatorProfileId: string | null;
+  onLoadOperatorProfile: (profileId: string) => void;
+  onSaveOperatorProfile: () => void;
 }
 
 interface PaletteCommand extends PaletteItem {
@@ -68,6 +74,7 @@ const GROUP_ICONS: Record<PaletteGroup, React.ReactNode> = {
   Views: <LayoutGrid className="w-4 h-4" aria-hidden="true" />,
   Theatres: <Globe2 className="w-4 h-4" aria-hidden="true" />,
   Servers: <Server className="w-4 h-4" aria-hidden="true" />,
+  'Operator profiles': <Bookmark className="w-4 h-4" aria-hidden="true" />,
   'Layers & settings': <Layers className="w-4 h-4" aria-hidden="true" />,
   'Keyboard shortcuts': <Keyboard className="w-4 h-4" aria-hidden="true" />,
 };
@@ -114,6 +121,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
     onClearSelection,
     onCentreBullseye,
     onZoomFitTheatre,
+    operatorProfiles,
+    activeOperatorProfileId,
+    onLoadOperatorProfile,
+    onSaveOperatorProfile,
   } = props;
 
   // Precomputed lowercase index: rebuilt only when tracks/tags change,
@@ -228,6 +239,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
         keywords: `server feed connect switch ${server.kind === 'LOCAL_SIM' ? 'local simulation sim' : 'tacview live'}`,
         hint: server.id === activeServerId ? 'current' : undefined,
         run: () => onSelectServer(server.id),
+      });
+    }
+
+    // Saved operator profiles: load one, or open the manager to save
+    // the current setup as a new profile.
+    items.push({
+      id: 'operator-profile-save',
+      group: 'Operator profiles',
+      title: 'Save operator profile…',
+      subtitle: 'Save the current console setup as a named profile',
+      keywords: 'save operator profile setup snapshot bookmark',
+      run: onSaveOperatorProfile,
+    });
+    for (const profile of operatorProfiles) {
+      const server = servers.find((s) => s.id === profile.snapshot.serverId);
+      items.push({
+        id: `operator-profile-${profile.id}`,
+        group: 'Operator profiles',
+        title: `Load profile: ${profile.name}`,
+        subtitle: server
+          ? `Operator profile · ${server.name}`
+          : 'Operator profile',
+        keywords: `operator profile load ${profile.name}`,
+        hint: profile.id === activeOperatorProfileId ? 'active' : undefined,
+        run: () => onLoadOperatorProfile(profile.id),
       });
     }
 
@@ -347,6 +383,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
     onOpenTheatreInExplorer,
     onSelectServer,
     onUpdateSettings,
+    operatorProfiles,
+    activeOperatorProfileId,
+    onLoadOperatorProfile,
+    onSaveOperatorProfile,
   ]);
 
   const trackResults = useMemo(

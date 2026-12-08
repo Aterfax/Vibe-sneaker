@@ -1,5 +1,5 @@
 import React from 'react';
-import { GraduationCap, NotebookPen, Radio, Search } from 'lucide-react';
+import { Bookmark, GraduationCap, NotebookPen, Radio, Search } from 'lucide-react';
 
 export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS' | 'EXPLORER';
 
@@ -12,6 +12,11 @@ interface HeaderBarProps {
   onToggleScratchPad: () => void;
   onOpenTour: () => void;
   onOpenPalette: () => void;
+  /** Active saved operator profile, if any (Layers tab manager). */
+  activeOperatorProfileName: string | null;
+  /** Live setup differs from the active operator profile. */
+  operatorProfileDirty: boolean;
+  onOpenOperatorProfiles: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -23,6 +28,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onToggleScratchPad,
   onOpenTour,
   onOpenPalette,
+  activeOperatorProfileName,
+  operatorProfileDirty,
+  onOpenOperatorProfiles,
 }) => {
   return (
     <header className="h-13 px-5 flex items-center justify-between gap-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0">
@@ -93,6 +101,30 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
       {/* Zone 3: 1 primary action */}
       <div data-tour="header-actions" className="flex items-center gap-2 shrink-0">
+        {activeOperatorProfileName && (
+          <button
+            type="button"
+            onClick={onOpenOperatorProfiles}
+            aria-label={`Active operator profile ${activeOperatorProfileName}${
+              operatorProfileDirty ? ' (unsaved changes)' : ''
+            }`}
+            title={`Operator profile: ${activeOperatorProfileName}${
+              operatorProfileDirty
+                ? ' — unsaved changes since it was loaded'
+                : ' — matches the current setup'
+            }. Open the profile manager.`}
+            className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-cyan-300 dark:border-cyan-800 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-50 dark:hover:bg-cyan-950 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="max-w-[140px] truncate">{activeOperatorProfileName}</span>
+            {operatorProfileDirty && (
+              <span
+                className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
         <button
           type="button"
           data-tour="command-palette"

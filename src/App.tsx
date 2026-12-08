@@ -12,6 +12,7 @@ import { NewWatchZoneSpec, RadarCanvas, ScopeToolMode } from './components/Radar
 import { RightInspectorPanel } from './components/RightInspectorPanel';
 import { ScratchPad } from './components/ScratchPad';
 import { ServerManagerModal } from './components/ServerManagerModal';
+import type { OperatorProfileActionResult } from './components/OperatorProfileManager';
 import { ThreatMatrixView } from './components/ThreatMatrixView';
 
 // MapLibre GL is ~800 KB; only load it when the 3D layer is selected.
@@ -34,6 +35,8 @@ import {
   TheaterData,
   TrackProximityAlert,
   GroundVisibilityMode,
+  OperatorProfile,
+  OperatorViewport,
   TrackRadiusConfig,
   WatchZone,
   WatchZoneShape,
@@ -47,6 +50,25 @@ import {
   saveOperatorState,
   serializeOperatorState,
 } from './utils/operatorState';
+import {
+  createOperatorProfile,
+  createOperatorProfileSnapshot,
+  deleteOperatorProfile,
+  duplicateOperatorProfile,
+  isOperatorProfileDirty,
+  loadOperatorProfiles,
+  mergeImportedOperatorProfiles,
+  OperatorProfileSnapshotDefaults,
+  OperatorProfilesStore,
+  parseOperatorProfilesImport,
+  renameOperatorProfile,
+  replaceWithImportedOperatorProfiles,
+  saveOperatorProfiles,
+  setActiveOperatorProfile,
+  setDefaultOperatorProfile,
+  setOperatorProfileAutoLoadServer,
+  updateOperatorProfileSnapshot,
+} from './utils/operatorProfiles';
 import { playGciChime } from './utils/audioAlerts';
 import {
   addTagsToTagMap,
@@ -108,6 +130,29 @@ const DEFAULT_SETTINGS: ScopeSettings = {
 };
 
 const INITIAL_OPERATOR_STATE = loadOperatorState(DEFAULT_SETTINGS);
+
+// Fallbacks for sanitising saved/imported operator profiles; only used
+// when a stored snapshot is missing or has invalid fields.
+const INITIAL_THEATER =
+  THEATERS.find((t) => t.id === INITIAL_OPERATOR_SERVERS[0].theaterId) ?? THEATERS[0];
+const OPERATOR_PROFILE_DEFAULTS: OperatorProfileSnapshotDefaults = {
+  settings: DEFAULT_SETTINGS,
+  serverId: null,
+  scopeViewport: {
+    centerLat: INITIAL_THEATER.centerLat,
+    centerLon: INITIAL_THEATER.centerLon,
+    scaleNm: INITIAL_THEATER.defaultScaleNmPerScreen,
+  },
+  explorer: {
+    theaterId: INITIAL_THEATER.id,
+    viewport: {
+      centerLat: INITIAL_THEATER.centerLat,
+      centerLon: INITIAL_THEATER.centerLon,
+      scaleNm: INITIAL_THEATER.defaultScaleNmPerScreen,
+    },
+  },
+};
+const INITIAL_OPERATOR_PROFILES = loadOperatorProfiles(OPERATOR_PROFILE_DEFAULTS);
 
 function initialZonesFor(theater: TheaterData): WatchZone[] {
   return theater.initialWatchZones.map((z) => ({ ...z, breachedIds: [] }));
@@ -432,6 +477,17 @@ export default function App() {
   );
   const [watchedIds, setWatchedIds] = useState<Set<string>>(seededWatchedIds);
 
+  // Saved operator profiles (named console-setup snapshots), persisted
+  // separately from the live operator state. See utils/operatorProfiles.
+  const [operatorProfilesStore, setOperatorProfilesStore] =
+    useState<OperatorProfilesStore>(INITIAL_OPERATOR_PROFILES);
+  const [operatorProfileNotice, setOperatorProfileNotice] = useState<string | null>(null);
+  const [operatorProfileError, setOperatorProfileError] = useState<string | null>(null);
+  // The live connection waits until the default profile (if any) has
+  // been applied after the roster loads, so it never connects to the
+  // previously saved server only to switch away immediately.
+  const [defaultProfileResolved, setDefaultProfileResolved] = useState<boolean>(false);
+
   const watchZones = useMemo(
     () => zonesByTheater[theater.id] ?? initialZonesFor(theater),
     [zonesByTheater, theater]
@@ -614,6 +670,190 @@ export default function App() {
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
   const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('TRACKS');
+
+  // Live console setup as a profile snapshot. Scratch pad notes and
+  // watched-track ids are deliberately excluded (see operatorProfiles).
+  const currentOperatorSnapshot = useMemo(
+    () =>
+      createOperatorProfileSnapshot({
+        settings,
+        serverId: activeServerId,
+        scopeViewport: { centerLat, centerLon, scaleNm },
+        explorer: { theaterId: explorerTheaterId, viewport: explorerViewport },
+        watchZonesByTheater: zonesByTheater,
+        annotationsByTheater,
+        trackRadiiByTheater: radiiByTheater,
+        trackTagsByTheater: tagsByTheater,
+        typeTags,
+        tagProfiles: profiles,
+        groundVisibilityByServer,
+      }),
+    [
+      settings,
+      activeServerId,
+      centerLat,
+      centerLon,
+      scaleNm,
+      explorerTheaterId,
+      explorerViewport,
+      zonesByTheater,
+      annotationsByTheater,
+      radiiByTheater,
+      tagsByTheater,
+      typeTags,
+      profiles,
+      groundVisibilityByServer,
+    ]
+  );
+  const activeOperatorProfile =
+    operatorProfilesStore.profiles.find(
+      (profile) => profile.id === operatorProfilesStore.activeProfileId
+    ) ?? null;
+  // Dirty is computed by canonical snapshot comparison, not change
+  // flags: undoing an edit (or watch-zone breach churn) is clean again.
+  const operatorProfileDirty = useMemo(
+    () =>
+      activeOperatorProfile
+        ? isOperatorProfileDirty(activeOperatorProfile, currentOperatorSnapshot)
+        : false,
+    [activeOperatorProfile, currentOperatorSnapshot]
+  );
+
+  /** Persist a new profile store; returns an error message or null. */
+  const commitOperatorProfiles = useCallback(
+    (next: OperatorProfilesStore): string | null => {
+      const result = saveOperatorProfiles(next);
+      if (!result.ok) return result.error;
+      setOperatorProfilesStore(next);
+      return null;
+    },
+    []
+  );
+
+  const runOperatorProfileMutation = (
+    mutate: () => { store: OperatorProfilesStore; notice: string }
+  ): OperatorProfileActionResult => {
+    try {
+      const { store: next, notice } = mutate();
+      const error = commitOperatorProfiles(next);
+      if (error) return { error };
+      setOperatorProfileNotice(null);
+      setOperatorProfileError(null);
+      return { notice };
+    } catch (err) {
+      return {
+        error: err instanceof Error ? err.message : 'Operator profile operation failed.',
+      };
+    }
+  };
+
+  const handleSaveOperatorProfile = (name: string): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const { store: next, profile } = createOperatorProfile(
+        operatorProfilesStore,
+        name,
+        currentOperatorSnapshot
+      );
+      return { store: next, notice: `Saved operator profile "${profile.name}".` };
+    });
+
+  const handleUpdateOperatorProfile = (id: string): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const { store: next, profile } = updateOperatorProfileSnapshot(
+        operatorProfilesStore,
+        id,
+        currentOperatorSnapshot
+      );
+      return { store: next, notice: `Updated operator profile "${profile.name}".` };
+    });
+
+  const handleRenameOperatorProfile = (
+    id: string,
+    name: string
+  ): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const { store: next, profile } = renameOperatorProfile(operatorProfilesStore, id, name);
+      return { store: next, notice: `Renamed operator profile to "${profile.name}".` };
+    });
+
+  const handleDuplicateOperatorProfile = (id: string): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const { store: next, profile } = duplicateOperatorProfile(operatorProfilesStore, id);
+      return { store: next, notice: `Duplicated as "${profile.name}".` };
+    });
+
+  const handleDeleteOperatorProfile = (id: string): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const profile = operatorProfilesStore.profiles.find((p) => p.id === id);
+      return {
+        store: deleteOperatorProfile(operatorProfilesStore, id),
+        notice: `Deleted operator profile "${profile?.name ?? id}".`,
+      };
+    });
+
+  const handleSetDefaultOperatorProfile = (id: string | null): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const profile = operatorProfilesStore.profiles.find((p) => p.id === id);
+      return {
+        store: setDefaultOperatorProfile(operatorProfilesStore, id),
+        notice: id
+          ? `"${profile?.name ?? id}" will load automatically on startup.`
+          : 'Default operator profile cleared.',
+      };
+    });
+
+  const handleSetOperatorProfileAutoLoad = (
+    id: string,
+    serverId: string | null
+  ): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const profile = operatorProfilesStore.profiles.find((p) => p.id === id);
+      const displaced = serverId
+        ? operatorProfilesStore.profiles.find(
+            (p) => p.id !== id && p.autoLoadForServerId === serverId
+          )
+        : undefined;
+      const server = servers.find((srv) => srv.id === serverId);
+      return {
+        store: setOperatorProfileAutoLoadServer(operatorProfilesStore, id, serverId),
+        notice: serverId
+          ? `"${profile?.name ?? id}" will auto-load when you switch to ${server?.name ?? serverId}.` +
+            (displaced ? ` Auto-load removed from "${displaced.name}".` : '')
+          : `Auto-load cleared for "${profile?.name ?? id}".`,
+      };
+    });
+
+  const handleImportOperatorProfiles = (
+    text: string,
+    mode: 'merge' | 'replace'
+  ): OperatorProfileActionResult =>
+    runOperatorProfileMutation(() => {
+      const imported = parseOperatorProfilesImport(text, OPERATOR_PROFILE_DEFAULTS);
+      return {
+        store:
+          mode === 'merge'
+            ? mergeImportedOperatorProfiles(operatorProfilesStore, imported)
+            : replaceWithImportedOperatorProfiles(imported),
+        notice:
+          `Imported ${imported.length} operator profile${imported.length === 1 ? '' : 's'} ` +
+          `(${mode === 'merge' ? 'merged with existing' : 'replaced existing'}).`,
+      };
+    });
+
+  /** Open the Layers tab on the profile manager (header/palette entry). */
+  const openOperatorProfiles = useCallback((focusSaveInput = false) => {
+    setActiveView('SCOPE');
+    setLeftTab('LAYERS');
+    setMobilePanel(window.innerWidth < 768 ? 'left' : null);
+    window.setTimeout(() => {
+      document
+        .querySelector('[data-tour="operator-profiles"]')
+        ?.scrollIntoView({ block: 'start' });
+      if (focusSaveInput) {
+        document.getElementById('operator-profile-name-input')?.focus();
+      }
+    }, 60);
+  }, []);
   // Interface state to restore when the tour ends, wherever it was opened.
   const tourReturnRef = useRef<{
     view: ActiveWorkspaceView;
@@ -667,6 +907,18 @@ export default function App() {
         setActiveView('SCOPE');
         setLeftTab('LAYERS');
         setMobilePanel(window.innerWidth < 768 ? 'left' : null);
+        break;
+      case 'operator-profiles':
+        setActiveView('SCOPE');
+        setLeftTab('LAYERS');
+        setMobilePanel(window.innerWidth < 768 ? 'left' : null);
+        // The manager sits below the layer controls; scroll it into
+        // view so the tour spotlight lands on it.
+        window.setTimeout(() => {
+          document
+            .querySelector('[data-tour="operator-profiles"]')
+            ?.scrollIntoView({ block: 'start' });
+        }, 60);
         break;
       case 'inspector':
         setActiveView('SCOPE');
@@ -738,9 +990,15 @@ export default function App() {
     return nowUtcZulu();
   }, [acmiMission, acmiTimeSec, activeServer.kind, simTimeSec]);
 
-  // Handle Preselected Server Selection
-  const handleSelectServer = useCallback(
-    (id: string) => {
+  /**
+   * Switch feed, resetting tracks/selection to the target theatre.
+   * The viewport resets to theatre defaults unless an explicit one is
+   * given (operator profile load restores its saved viewport instead).
+   * Internal: bypasses the operator-profile auto-load association, so
+   * profile loading itself can never trigger another profile load.
+   */
+  const selectServerInternal = useCallback(
+    (id: string, viewport?: OperatorViewport) => {
       const target = servers.find((s) => s.id === id);
       if (!target) return;
       const targetTheater = THEATERS.find((t) => t.id === target.theaterId) ?? THEATERS[0];
@@ -749,9 +1007,9 @@ export default function App() {
       setLiveBullseye(null);
       setLiveMissionClock(null);
       setActiveServerId(id);
-      setCenterLat(targetTheater.centerLat);
-      setCenterLon(targetTheater.centerLon);
-      setScaleNm(targetTheater.defaultScaleNmPerScreen);
+      setCenterLat(viewport?.centerLat ?? targetTheater.centerLat);
+      setCenterLon(viewport?.centerLon ?? targetTheater.centerLon);
+      setScaleNm(viewport?.scaleNm ?? targetTheater.defaultScaleNmPerScreen);
       // Watch zones and WR/TR rings are kept per theatre, not reset.
       setSelectedWatchZoneId(null);
       setBraaPins([]);
@@ -784,10 +1042,155 @@ export default function App() {
     [servers, selectSingleTrack]
   );
 
+  /**
+   * Load a saved operator profile: replace settings, zones, annotations,
+   * rings, tags, tag profiles and ground visibility, restore scope and
+   * explorer viewports, and switch feed if the snapshot's server is
+   * still in the roster (re-applying the saved viewport after the
+   * switch, which would otherwise reset it). A missing server warns and
+   * keeps the current feed. Returns false when the operator cancels the
+   * dirty-confirm.
+   */
+  const applyOperatorProfile = useCallback(
+    (
+      profile: OperatorProfile,
+      options?: { confirmDirty?: boolean; keepServerId?: string }
+    ): boolean => {
+      if (
+        options?.confirmDirty !== false &&
+        activeOperatorProfile &&
+        operatorProfileDirty &&
+        !window.confirm(
+          `Unsaved changes to operator profile "${activeOperatorProfile.name}" will be discarded. Load "${profile.name}"?`
+        )
+      ) {
+        return false;
+      }
+      const snapshot = profile.snapshot;
+      setSettings(snapshot.settings);
+      setZonesByTheater(snapshot.watchZonesByTheater);
+      setAnnotationsByTheater(snapshot.annotationsByTheater);
+      setRadiiByTheater(snapshot.trackRadiiByTheater);
+      setTagsByTheater(snapshot.trackTagsByTheater);
+      setTypeTags(snapshot.typeTags);
+      setProfiles(snapshot.tagProfiles);
+      setGroundVisibilityByServer(snapshot.groundVisibilityByServer);
+      setSelectedAnnotationId(null);
+      setSelectedWatchZoneId(null);
+      setExplorerTheaterId(snapshot.explorer.theaterId);
+      setExplorerViewport(snapshot.explorer.viewport);
+      setExplorerAirbaseId(null);
+
+      let missingServerWarning: string | null = null;
+      if (options?.keepServerId) {
+        // Auto-load on manual server switch: stay on the server the
+        // operator just chose, even if the snapshot was saved on a
+        // different feed (the profile then reads as dirty until updated).
+        selectServerInternal(options.keepServerId, snapshot.scopeViewport);
+      } else if (snapshot.serverId && servers.some((srv) => srv.id === snapshot.serverId)) {
+        if (snapshot.serverId !== activeServerId || acmiMission) {
+          selectServerInternal(snapshot.serverId, snapshot.scopeViewport);
+        } else {
+          setCenterLat(snapshot.scopeViewport.centerLat);
+          setCenterLon(snapshot.scopeViewport.centerLon);
+          setScaleNm(snapshot.scopeViewport.scaleNm);
+        }
+      } else {
+        setCenterLat(snapshot.scopeViewport.centerLat);
+        setCenterLon(snapshot.scopeViewport.centerLon);
+        setScaleNm(snapshot.scopeViewport.scaleNm);
+        if (snapshot.serverId) {
+          missingServerWarning =
+            `Operator profile "${profile.name}" refers to server "${snapshot.serverId}", ` +
+            'which is not in the roster; keeping the current feed.';
+        }
+      }
+
+      const commitError = commitOperatorProfiles(
+        setActiveOperatorProfile(operatorProfilesStore, profile.id)
+      );
+      setOperatorProfileError(commitError);
+      setOperatorProfileNotice(missingServerWarning);
+      setEvents((prev) =>
+        [
+          ...(missingServerWarning
+            ? [
+                {
+                  id: `op-profile-warn-${Date.now()}`,
+                  zuluTime: nowUtcZulu(),
+                  severity: 'WARN' as const,
+                  message: missingServerWarning,
+                },
+              ]
+            : []),
+          {
+            id: `op-profile-load-${Date.now()}`,
+            zuluTime: nowUtcZulu(),
+            severity: 'INFO' as const,
+            message: `Loaded operator profile "${profile.name}".`,
+          },
+          ...prev,
+        ].slice(0, 40)
+      );
+      return true;
+    },
+    [
+      activeOperatorProfile,
+      operatorProfileDirty,
+      servers,
+      activeServerId,
+      acmiMission,
+      selectServerInternal,
+      commitOperatorProfiles,
+      operatorProfilesStore,
+    ]
+  );
+
+  const loadOperatorProfileById = useCallback(
+    (id: string): boolean => {
+      const profile = operatorProfilesStore.profiles.find((p) => p.id === id);
+      return profile ? applyOperatorProfile(profile) : false;
+    },
+    [operatorProfilesStore.profiles, applyOperatorProfile]
+  );
+
+  // Handle Preselected Server Selection. A profile with an opt-in
+  // auto-load association for the target server loads instead of a
+  // plain switch; cancelling its dirty-confirm falls through to the
+  // plain switch. Profile loading uses selectServerInternal, so this
+  // can never loop.
+  const handleSelectServer = useCallback(
+    (id: string) => {
+      const associated = operatorProfilesStore.profiles.find(
+        (profile) => profile.autoLoadForServerId === id
+      );
+      if (associated && applyOperatorProfile(associated, { keepServerId: id })) {
+        return;
+      }
+      selectServerInternal(id);
+    },
+    [operatorProfilesStore.profiles, applyOperatorProfile, selectServerInternal]
+  );
+
+  // Auto-load the default profile once, after the authoritative roster
+  // arrives so its server switch resolves against the real roster.
+  const defaultOperatorProfileLoadedRef = useRef(false);
+  useEffect(() => {
+    if (!rosterLoaded || defaultOperatorProfileLoadedRef.current) return;
+    defaultOperatorProfileLoadedRef.current = true;
+    const defaultProfile = operatorProfilesStore.profiles.find(
+      (profile) => profile.id === operatorProfilesStore.defaultProfileId
+    );
+    if (defaultProfile) {
+      applyOperatorProfile(defaultProfile, { confirmDirty: false });
+    }
+    setDefaultProfileResolved(true);
+  }, [rosterLoaded, operatorProfilesStore, applyOperatorProfile]);
+
   // Connect to Preselected Tacview ACMI Server via serverId-only Relay
   useEffect(() => {
     if (acmiMission) return;
-    if (!rosterLoaded) return;
+    if (!rosterLoaded || !defaultProfileResolved) return;
     if (activeServer.kind === 'LOCAL_SIM') {
       setConnectionState('LOCAL');
       setConnectionError(null);
@@ -968,7 +1371,7 @@ export default function App() {
       if (flushTimer) clearTimeout(flushTimer);
       controller.abort();
     };
-  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones, rosterLoaded, groundMode]);
+  }, [activeServer.id, activeServer.kind, activeServer.name, acmiMission, reconnectNonce, theater.id, setWatchZones, rosterLoaded, defaultProfileResolved, groundMode]);
 
   // Load ACMI mission
   const handleLoadAcmi = useCallback((mission: AcmiMission) => {
@@ -997,8 +1400,10 @@ export default function App() {
 
   const handleExitAcmi = useCallback(() => {
     setAcmiMission(null);
-    handleSelectServer(activeServer.id);
-  }, [activeServer.id, handleSelectServer]);
+    // Internal switch: returning from a recording is not a manual
+    // server switch, so no auto-load profile fires.
+    selectServerInternal(activeServer.id);
+  }, [activeServer.id, selectServerInternal]);
 
   // Update ACMI tracks when acmiTimeSec changes
   const applyAcmiFrameAtTime = useCallback((timeSec: number, mission: AcmiMission) => {
@@ -1395,6 +1800,9 @@ export default function App() {
           setPaletteInitialQuery('');
           setPaletteOpen(true);
         }}
+        activeOperatorProfileName={activeOperatorProfile?.name ?? null}
+        operatorProfileDirty={operatorProfileDirty}
+        onOpenOperatorProfiles={() => openOperatorProfiles(false)}
       />
       <ScratchPad open={scratchPadOpen} onClose={() => setScratchPadOpen(false)} />
 
@@ -1561,6 +1969,24 @@ export default function App() {
             typeTags={typeTags}
             profiles={profiles}
             onProfilesChange={setProfiles}
+            operatorProfiles={{
+              profiles: operatorProfilesStore.profiles,
+              activeProfileId: operatorProfilesStore.activeProfileId,
+              defaultProfileId: operatorProfilesStore.defaultProfileId,
+              activeProfileDirty: operatorProfileDirty,
+              servers,
+              notice: operatorProfileNotice,
+              error: operatorProfileError,
+              onSaveCurrent: handleSaveOperatorProfile,
+              onLoadProfile: loadOperatorProfileById,
+              onUpdateProfile: handleUpdateOperatorProfile,
+              onRenameProfile: handleRenameOperatorProfile,
+              onDuplicateProfile: handleDuplicateOperatorProfile,
+              onDeleteProfile: handleDeleteOperatorProfile,
+              onSetDefaultProfile: handleSetDefaultOperatorProfile,
+              onSetAutoLoadServer: handleSetOperatorProfileAutoLoad,
+              onImportProfiles: handleImportOperatorProfiles,
+            }}
             onRemoveTypeTag={handleRemoveTypeTag}
             onSelectTracks={handleSelectTracks}
             onClearSelection={clearSelection}
@@ -1867,6 +2293,12 @@ export default function App() {
         onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
         onOpenTour={handleOpenTour}
         onClearSelection={clearSelection}
+        operatorProfiles={operatorProfilesStore.profiles}
+        activeOperatorProfileId={operatorProfilesStore.activeProfileId}
+        onLoadOperatorProfile={(id) => {
+          if (loadOperatorProfileById(id)) setActiveView('SCOPE');
+        }}
+        onSaveOperatorProfile={() => openOperatorProfiles(true)}
         onCentreBullseye={() => {
           if (activeView === 'EXPLORER') {
             const explorerTheater =

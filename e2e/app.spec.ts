@@ -144,7 +144,7 @@ test.describe('Linesman GCI end to end', () => {
     await gotoLocalSim(page);
     // Create a CAP profile in the Layers tab.
     await page.getByRole('button', { name: 'Layers & Zones' }).click();
-    await page.getByLabel('Profile name').fill('CAP');
+    await page.getByLabel('Profile name', { exact: true }).fill('CAP');
     await page.getByLabel('Profile tags').fill('cap');
     await page.getByLabel('Profile warning radius NM').fill('40');
     await page.getByLabel('Profile threat radius NM').fill('20');
@@ -170,7 +170,7 @@ test.describe('Linesman GCI end to end', () => {
     await gotoLocalSim(page);
     // CAP profile so the type tag visibly drives profile rings.
     await page.getByRole('button', { name: 'Layers & Zones' }).click();
-    await page.getByLabel('Profile name').fill('CAP');
+    await page.getByLabel('Profile name', { exact: true }).fill('CAP');
     await page.getByLabel('Profile tags').fill('cap');
     await page.getByLabel('Profile warning radius NM').fill('40');
     await page.getByLabel('Profile threat radius NM').fill('20');
@@ -493,6 +493,62 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByTestId('annotation-item')).toHaveCount(1);
   });
 
+  test('operator profile saves, restores after a change, persists, palette loads', async ({
+    page,
+  }) => {
+    // Loading over unsaved changes asks first; accept and record it.
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => {
+      dialogs.push(dialog.message());
+      void dialog.accept();
+    });
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+
+    // Save the current setup (track labels on) as a named profile.
+    await page.getByLabel('Operator profile name').fill('E2E Profile');
+    await page.getByRole('button', { name: 'Save current' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Load operator profile E2E Profile' })
+    ).toBeVisible();
+    await expect(page.getByText('Saved operator profile "E2E Profile".')).toBeVisible();
+    // Header indicator names the active profile, clean.
+    const indicator = page.getByRole('button', { name: /Active operator profile E2E Profile/ });
+    await expect(indicator).toBeVisible();
+    await expect(indicator).not.toHaveAccessibleName(/unsaved changes/);
+
+    // Change a setting: the profile goes dirty, loading restores it.
+    const labels = page.getByLabel('Track Labels');
+    await expect(labels).toBeChecked();
+    await labels.uncheck();
+    await expect(indicator).toHaveAccessibleName(/unsaved changes/);
+    await page.getByRole('button', { name: 'Load operator profile E2E Profile' }).click();
+    await expect(labels).toBeChecked();
+    expect(dialogs.some((message) => message.includes('will be discarded'))).toBe(true);
+
+    // Profiles (and the active selection) survive reload.
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await expect(indicator).toBeVisible();
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Load operator profile E2E Profile' })
+    ).toBeVisible();
+
+    // The command palette loads it too.
+    await page.getByLabel('Track Labels').uncheck();
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    await expect(palette).toBeVisible();
+    await page.getByLabel('Command palette search').fill('Load profile: E2E');
+    await expect(
+      palette.getByRole('option', { name: /Load profile: E2E Profile/ })
+    ).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(palette).toBeHidden();
+    await expect(page.getByLabel('Track Labels')).toBeChecked();
+  });
+
   test('interface tour walks the views and restores the starting view', async ({ page }) => {
     await gotoLocalSim(page);
     // Start from the roster so view restoration is observable.
@@ -519,7 +575,7 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByTestId('tool-route')).toBeVisible();
 
     // Step through to Layers: the tour switches view and panel tab itself.
-    await nextUntil('Layers, zones and profiles');
+    await nextUntil('Layers, zones and tag profiles');
     await expect(page.getByText('Base Map Layer')).toBeVisible();
     await expect(page.getByText('Base Map Layer')).toBeVisible();
 
@@ -530,7 +586,15 @@ test.describe('Linesman GCI end to end', () => {
     ).toBeVisible();
     await expect(page.getByText('Ground Units', { exact: true })).toBeVisible();
 
-    // Back returns through Layers to Contacts; arrow keys work too.
+    // Then saved operator profiles, scrolled into view in the Layers tab.
+    await dialog.getByRole('button', { name: /Next/ }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Operator profiles', exact: true })
+    ).toBeVisible();
+    await expect(page.getByLabel('Operator profile name')).toBeVisible();
+
+    // Back returns through Ground/Layers to Contacts; arrow keys work too.
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowLeft');
     await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();

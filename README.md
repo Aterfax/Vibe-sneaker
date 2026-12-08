@@ -122,17 +122,41 @@ fuzzy-searched results: jump to a track by callsign, type or `@tag`
 Map Explorer, switch view (scope, roster, threat matrix, explorer),
 switch feed/server, change map layer — including the 3D terrain layer —
 toggle overlays (airbases, rings, trails, labels, icons), theme, units
-and coordinate format, or run actions (picture call, scratch pad, tour,
+and coordinate format, load a saved operator profile, or run actions
+(picture call, scratch pad, tour,
 clear selection, centre on bullseye, zoom to fit theatre). Arrow keys
 and Enter drive it, Escape closes it, and `?` lists every keyboard
 shortcut.
 
 **Operator state.** Settings, watch zones, annotations, warning/threat rings and
-per-track tags are kept per theatre; type tags, profiles and watched-track
+per-track tags are kept per theatre; type tags, tag profiles and watched-track
 ids are global. Everything — including scratch-pad notes — persists in
 browser `localStorage` only and is never sent to the server, so a reload
 or server switch does not wipe the operator's setup. The layout adapts to
 small screens with drawers for the panels.
+
+**Operator profiles.** The Layers tab saves named snapshots of the whole
+console setup — scope settings (theme, basemap, overlays, units, coordinate
+format), the selected feed, scope and Map Explorer viewports/theatre, watch
+zones, annotations, warning/threat rings, per-track and type tags, tag
+profiles, and per-server ground-visibility choices — so a GAW CAP setup, a
+Syria strike setup and a training setup can be swapped in one click (or from
+the command palette: **Load profile: …** / **Save operator profile…**). The
+scratch pad and watched-track ids are deliberately excluded: notes should not
+be cloned into profiles you might share, and live track ids mean nothing in a
+later session. Profiles live in browser `localStorage` only (separate from
+the live operator state; up to 30 profiles, with a size guard), are never
+sent to the server, and export/import as JSON — one profile or all of them,
+merging with rename-on-clash or replacing the set. Each profile can be
+loaded, updated with the current setup, renamed, duplicated or deleted. One
+profile can be marked **default**, loading automatically on startup once the
+server roster arrives; a profile can also opt into **auto-loading when you
+manually switch to a chosen server** (off by default, one profile per
+server). The header shows the active profile with a dot when the live setup
+has unsaved changes, and loading another profile then asks before discarding
+them. If a profile's server is no longer in the roster, loading warns and
+keeps the current feed while applying everything else. Not to be confused
+with tag profiles, which only turn tags into default warning/threat rings.
 
 New to the interface? The **Tour** button at the top right runs a guided
 walkthrough of the scope, panels, roster, threat matrix, map explorer and
@@ -325,7 +349,7 @@ Whitelist behaviour can be tuned with `TACVIEW_WHITELIST_MODE`,
 - `src/` — React/TypeScript client: radar canvas, panels, roster, threat
   and map-explorer views, guided tour, ACMI parser and import worker,
   geo/BRAA maths, coordinate formats, tag/profile logic, simulation
-  engine and operator-state persistence.
+  engine, operator-state persistence and saved operator profiles.
 - `deploy/` — full-stack deployment script (`install.sh` with install,
   uninstall, status and verify) and its documentation; see
   [deploy/README.md](deploy/README.md).

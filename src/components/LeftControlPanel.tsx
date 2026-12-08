@@ -26,6 +26,10 @@ import {
 import { computeBullseye, formatAltitude, formatSpeed } from '../utils/geo';
 import { MAP_LAYERS } from '../utils/mapLayers';
 import { ProfileManager } from './ProfileManager';
+import {
+  OperatorProfileManager,
+  OperatorProfileManagerProps,
+} from './OperatorProfileManager';
 import { AnnotationPanel } from './AnnotationPanel';
 import { effectiveTags, matchesTagSearch, tagSearchQuery } from '../utils/profiles';
 
@@ -47,6 +51,7 @@ interface LeftControlPanelProps {
   typeTags: Record<string, string[]>;
   profiles: TagProfile[];
   onProfilesChange: (profiles: TagProfile[]) => void;
+  operatorProfiles: OperatorProfileManagerProps;
   onRemoveTypeTag: (typeKey: string, tag: string) => void;
   onSelectTrack: (id: string, additive?: boolean) => void;
   onSelectTracks: (ids: string[], primaryId?: string) => void;
@@ -88,6 +93,7 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
   typeTags,
   profiles,
   onProfilesChange,
+  operatorProfiles,
   onRemoveTypeTag,
   onSelectTrack,
   onSelectTracks,
@@ -594,6 +600,8 @@ export const LeftControlPanel: React.FC<LeftControlPanelProps> = ({
               ))}
             </div>
           </div>
+
+          <OperatorProfileManager {...operatorProfiles} />
 
           <ProfileManager
             profiles={profiles}
