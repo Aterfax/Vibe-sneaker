@@ -105,6 +105,25 @@ export interface WatchZone {
   breachedIds: string[];
 }
 
+export type AnnotationKind = 'MARKPOINT' | 'CIRCLE_ZONE' | 'POLYGON_ZONE' | 'ROUTE';
+
+/**
+ * Operator-drawn annotation, persisted per theatre in operator state and
+ * never sent to the server. Geometry by kind:
+ * - MARKPOINT: points[0] is the mark.
+ * - CIRCLE_ZONE: points[0] is the centre, radiusNm the radius.
+ * - POLYGON_ZONE: points are the vertices (not closed; closing edge implied).
+ * - ROUTE: points are the waypoints in course order.
+ * Annotation zones are inert (no breach alerts) unlike watch zones.
+ */
+export interface Annotation {
+  id: string;
+  kind: AnnotationKind;
+  name: string;
+  points: GeoPoint[];
+  radiusNm?: number;
+}
+
 export interface BraaPin {
   id: string;
   fromTrackId?: string;

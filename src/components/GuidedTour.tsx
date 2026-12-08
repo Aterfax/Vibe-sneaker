@@ -8,6 +8,7 @@ export type TourStepId =
   | 'clocks'
   | 'scope'
   | 'tools'
+  | 'drawing'
   | 'contacts'
   | 'layers'
   | 'ground-visibility'
@@ -59,6 +60,13 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'tools',
     title: 'Scope tools',
     body: 'Select / Pan is the default tool. BRAA Vector pins a vector between two tracks with bearing, range, aspect, closure and intercept geometry. Watch Bubble places a circle or rectangle zone that alerts when a track of the chosen coalition breaches it.',
+    target: 'scope-tools',
+  },
+  {
+    id: 'drawing',
+    title: 'Drawing tools and routes',
+    body: 'Markpoint, Circle Zone, Polygon Zone and Route tools draw operator annotations on the scope and in Map Explorer: named markpoints, inert annotation zones (dashed violet, no breach alerts — unlike watch bubbles), and plotted courses with live leg bearing, distance and cumulative total. Drag points to edit, rename or delete from the Layers tab list, and export a selection or the whole theatre as GeoJSON, KML or CSV — or import annotations back. They persist per theatre in your browser and render in the 3D layer too.',
+    tip: 'Double-click or press Enter to finish a polygon or route; Escape cancels.',
     target: 'scope-tools',
   },
   {

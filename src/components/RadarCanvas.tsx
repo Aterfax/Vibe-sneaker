@@ -2,16 +2,21 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Circle,
   Crosshair,
+  Hexagon,
   LocateFixed,
+  MapPin,
   Minus,
   MousePointer,
   Plus,
   Radar,
+  Route as RouteIcon,
   ShieldAlert,
   Square,
 } from 'lucide-react';
 import {
   Airbase,
+  Annotation,
+  AnnotationKind,
   BraaPin,
   GeoPoint,
   RadarTrack,
@@ -42,6 +47,7 @@ import {
 } from '../utils/mapLayers';
 import { formatCoordinates } from '../utils/coords';
 import { nearestAirbase } from '../utils/airbase';
+import { routeLegs } from '../utils/annotations';
 import {
   MIN_SCALE_NM,
   chooseScaleBar,
@@ -58,7 +64,14 @@ import {
   trackLabelPriority,
 } from '../utils/scopePerf';
 
-export type ScopeToolMode = 'PAN' | 'BRAA' | 'WATCH_ZONE';
+export type ScopeToolMode =
+  | 'PAN'
+  | 'BRAA'
+  | 'WATCH_ZONE'
+  | 'MARKPOINT'
+  | 'ANNOTATION_CIRCLE'
+  | 'ANNOTATION_POLYGON'
+  | 'ROUTE';
 
 export interface NewWatchZoneSpec {
   lat: number;
@@ -105,6 +118,12 @@ interface RadarCanvasProps {
   explorerMode?: boolean;
   selectedAirbaseId?: string | null;
   onSelectAirbase?: (airbaseId: string | null) => void;
+  /** Operator-drawn annotations for this theatre (scope + explorer). */
+  annotations?: Annotation[];
+  selectedAnnotationId?: string | null;
+  onSelectAnnotation?: (annotationId: string | null) => void;
+  onAddAnnotation?: (kind: AnnotationKind, points: GeoPoint[], radiusNm?: number) => void;
+  onUpdateAnnotation?: (id: string, patch: Partial<Annotation>) => void;
 }
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -130,6 +149,18 @@ interface DragWatchCreateState {
 interface DragWatchEditState {
   zoneId: string;
   mode: 'MOVE' | 'PRIMARY' | 'WIDTH';
+}
+
+interface AnnotationDraft {
+  kind: 'POLYGON_ZONE' | 'ROUTE';
+  points: GeoPoint[];
+  cursor: GeoPoint | null;
+}
+
+interface AnnotationEditDrag {
+  id: string;
+  mode: 'POINT' | 'RADIUS';
+  index: number;
 }
 
 export const RadarCanvas: React.FC<RadarCanvasProps> = ({
@@ -163,6 +194,11 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   explorerMode = false,
   selectedAirbaseId = null,
   onSelectAirbase,
+  annotations = [],
+  selectedAnnotationId = null,
+  onSelectAnnotation,
+  onAddAnnotation,
+  onUpdateAnnotation,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -220,6 +256,15 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   const [dragWatchCreate, setDragWatchCreate] = useState<DragWatchCreateState | null>(null);
   const dragWatchCreateRef = useRef<DragWatchCreateState | null>(null);
   const dragWatchEditRef = useRef<DragWatchEditState | null>(null);
+  const [annotationDraft, setAnnotationDraft] = useState<AnnotationDraft | null>(null);
+  const annotationDraftRef = useRef<AnnotationDraft | null>(null);
+  const [annotationCircleDrag, setAnnotationCircleDrag] = useState<{
+    start: GeoPoint;
+    cur: GeoPoint;
+    moved: boolean;
+  } | null>(null);
+  const annotationCircleDragRef = useRef<typeof annotationCircleDrag>(null);
+  const annotationEditRef = useRef<AnnotationEditDrag | null>(null);
   const activePointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchRef = useRef<{ lastDist: number } | null>(null);
 
@@ -838,6 +883,207 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         ctx.restore();
       }
 
+
+      // 7b. Operator annotations: markpoints, inert annotation zones
+      // (dashed violet, distinct from alerting watch zones) and routes.
+      {
+        const annColor = pal.isLightSurface ? '#7C3AED' : '#C084FC';
+        const annFill = pal.isLightSurface ? 'rgba(124,58,237,0.08)' : 'rgba(192,132,252,0.07)';
+        const routeColor = pal.isLightSurface ? '#0F766E' : '#2DD4BF';
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        const drawLegLabels = (points: GeoPoint[], color: string) => {
+          const legs = routeLegs(points, settings.useMagnetic ? magneticVarDeg : 0);
+          legs.forEach((leg, i) => {
+            const a = latLonToScreen(points[i].lat, points[i].lon);
+            const b = latLonToScreen(points[i + 1].lat, points[i + 1].lon);
+            if (!isPointOnScreen((a.x + b.x) / 2, (a.y + b.y) / 2, size.width, size.height, 60)) return;
+            const brg = settings.useMagnetic ? leg.bearingMagDeg : leg.bearingTrueDeg;
+            drawHaloText(
+              `${formatBearing(brg)}° ${formatDistance(leg.distanceNm, settings.units)}`,
+              (a.x + b.x) / 2 + 6,
+              (a.y + b.y) / 2 - 6,
+              color,
+              pal.halo
+            );
+          });
+          return legs;
+        };
+        const drawRoute = (points: GeoPoint[], name: string | null, selected: boolean) => {
+          if (points.length === 0) return;
+          ctx.save();
+          ctx.beginPath();
+          points.forEach((pt, i) => {
+            const sp = latLonToScreen(pt.lat, pt.lon);
+            if (i === 0) ctx.moveTo(sp.x, sp.y);
+            else ctx.lineTo(sp.x, sp.y);
+          });
+          ctx.strokeStyle = pal.halo;
+          ctx.lineWidth = selected ? 4.5 : 3.5;
+          ctx.stroke();
+          ctx.strokeStyle = routeColor;
+          ctx.lineWidth = selected ? 2.4 : 1.8;
+          ctx.stroke();
+          points.forEach((pt, i) => {
+            const sp = latLonToScreen(pt.lat, pt.lon);
+            ctx.beginPath();
+            ctx.arc(sp.x, sp.y, selected ? 5 : 4, 0, Math.PI * 2);
+            ctx.fillStyle = routeColor;
+            ctx.fill();
+            ctx.strokeStyle = pal.halo;
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            drawHaloText(String(i + 1), sp.x + 7, sp.y - 7, routeColor, pal.halo);
+          });
+          const legs = drawLegLabels(points, routeColor);
+          if (name && points.length > 0) {
+            const sp = latLonToScreen(points[0].lat, points[0].lon);
+            const total = legs.length ? legs[legs.length - 1].cumulativeNm : 0;
+            drawHaloText(
+              `${name} · ${formatDistance(total, settings.units)}`,
+              sp.x + 10,
+              sp.y + 14,
+              routeColor,
+              pal.halo
+            );
+          }
+          ctx.restore();
+        };
+        for (const ann of annotations) {
+          const selected = ann.id === selectedAnnotationId;
+          if (ann.kind === 'MARKPOINT' && ann.points[0]) {
+            const sp = latLonToScreen(ann.points[0].lat, ann.points[0].lon);
+            if (!isPointOnScreen(sp.x, sp.y, size.width, size.height, 90)) continue;
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(sp.x, sp.y - 8);
+            ctx.lineTo(sp.x + 6, sp.y);
+            ctx.lineTo(sp.x, sp.y + 8);
+            ctx.lineTo(sp.x - 6, sp.y);
+            ctx.closePath();
+            ctx.fillStyle = annColor;
+            ctx.fill();
+            ctx.strokeStyle = selected ? '#FBBF24' : pal.halo;
+            ctx.lineWidth = selected ? 2.2 : 1.5;
+            ctx.stroke();
+            drawHaloText(ann.name, sp.x + 10, sp.y + 3, annColor, pal.halo);
+            ctx.restore();
+          } else if (ann.kind === 'CIRCLE_ZONE' && ann.points[0]) {
+            const c = ann.points[0];
+            const r = ann.radiusNm ?? 10;
+            const cp = latLonToScreen(c.lat, c.lon);
+            if (!circleIntersectsScreen(cp.x, cp.y, r * pixelsPerNm * 1.3, size.width, size.height)) continue;
+            ctx.save();
+            ctx.setLineDash([7, 5]);
+            traceGeodesicRing(c.lat, c.lon, r);
+            ctx.fillStyle = annFill;
+            ctx.fill();
+            ctx.strokeStyle = selected ? '#FBBF24' : annColor;
+            ctx.lineWidth = selected ? 2.2 : 1.6;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.beginPath();
+            ctx.arc(cp.x, cp.y, 3.5, 0, Math.PI * 2);
+            ctx.fillStyle = annColor;
+            ctx.fill();
+            if (selected) {
+              const rimGeo = destinationPoint(c.lat, c.lon, 0, r);
+              const rim = latLonToScreen(rimGeo.lat, rimGeo.lon);
+              ctx.beginPath();
+              ctx.arc(rim.x, rim.y, 5.5, 0, Math.PI * 2);
+              ctx.fillStyle = '#FBBF24';
+              ctx.fill();
+              ctx.strokeStyle = pal.halo;
+              ctx.stroke();
+            }
+            drawHaloText(`${ann.name} R${formatDistance(r, settings.units)}`, cp.x + 8, cp.y - 8, annColor, pal.halo);
+            ctx.restore();
+          } else if (ann.kind === 'POLYGON_ZONE' && ann.points.length >= 3) {
+            ctx.save();
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            ann.points.forEach((pt, i) => {
+              const sp = latLonToScreen(pt.lat, pt.lon);
+              if (i === 0) ctx.moveTo(sp.x, sp.y);
+              else ctx.lineTo(sp.x, sp.y);
+            });
+            ctx.closePath();
+            ctx.fillStyle = annFill;
+            ctx.fill();
+            ctx.strokeStyle = selected ? '#FBBF24' : annColor;
+            ctx.lineWidth = selected ? 2.2 : 1.6;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (selected) {
+              for (const pt of ann.points) {
+                const sp = latLonToScreen(pt.lat, pt.lon);
+                ctx.beginPath();
+                ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+                ctx.fillStyle = '#FBBF24';
+                ctx.fill();
+                ctx.strokeStyle = pal.halo;
+                ctx.stroke();
+              }
+            }
+            const sp0 = latLonToScreen(ann.points[0].lat, ann.points[0].lon);
+            drawHaloText(ann.name, sp0.x + 8, sp0.y - 8, annColor, pal.halo);
+            ctx.restore();
+          } else if (ann.kind === 'ROUTE') {
+            drawRoute(ann.points, ann.name, selected);
+          }
+        }
+        // In-progress polygon/route draft with live leg readout.
+        const draft = annotationDraftRef.current;
+        if (draft && draft.points.length > 0) {
+          const preview = draft.cursor ? [...draft.points, draft.cursor] : draft.points;
+          if (draft.kind === 'ROUTE') {
+            drawRoute(preview, 'Route (draft)', true);
+          } else {
+            ctx.save();
+            ctx.setLineDash([7, 5]);
+            ctx.beginPath();
+            preview.forEach((pt, i) => {
+              const sp = latLonToScreen(pt.lat, pt.lon);
+              if (i === 0) ctx.moveTo(sp.x, sp.y);
+              else ctx.lineTo(sp.x, sp.y);
+            });
+            if (preview.length >= 3) ctx.closePath();
+            ctx.fillStyle = annFill;
+            if (preview.length >= 3) ctx.fill();
+            ctx.strokeStyle = annColor;
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.setLineDash([]);
+            for (const pt of draft.points) {
+              const sp = latLonToScreen(pt.lat, pt.lon);
+              ctx.beginPath();
+              ctx.arc(sp.x, sp.y, 4.5, 0, Math.PI * 2);
+              ctx.fillStyle = annColor;
+              ctx.fill();
+              ctx.strokeStyle = pal.halo;
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+        }
+        const circleDrag = annotationCircleDragRef.current;
+        if (circleDrag) {
+          const r = circleDrag.moved
+            ? Math.max(0.5, distanceNm(circleDrag.start.lat, circleDrag.start.lon, circleDrag.cur.lat, circleDrag.cur.lon))
+            : 10;
+          ctx.save();
+          ctx.setLineDash([7, 5]);
+          traceGeodesicRing(circleDrag.start.lat, circleDrag.start.lon, r);
+          ctx.fillStyle = annFill;
+          ctx.fill();
+          ctx.strokeStyle = annColor;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          const cp = latLonToScreen(circleDrag.start.lat, circleDrag.start.lon);
+          drawHaloText(`R ${formatDistance(r, settings.units)}`, cp.x + 8, cp.y - 8, annColor, pal.halo);
+          ctx.restore();
+        }
+      }
+
       // 8. Bullseye Anchor Symbol
       ctx.save();
       const drawBeShape = () => {
@@ -1359,6 +1605,10 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     pixelsPerNm,
     dragBraa,
     dragWatchCreate,
+    annotations,
+    selectedAnnotationId,
+    annotationDraft,
+    annotationCircleDrag,
     explorerMode,
     selectedAirbaseId,
   ]);
@@ -1459,6 +1709,115 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     return null;
   };
 
+
+  const finishAnnotationDraft = useCallback(() => {
+    const draft = annotationDraftRef.current;
+    if (!draft) return;
+    const min = draft.kind === 'ROUTE' ? 2 : 3;
+    if (draft.points.length >= min) {
+      onAddAnnotation?.(draft.kind, draft.points);
+    }
+    annotationDraftRef.current = null;
+    setAnnotationDraft(null);
+    onToolModeChange('PAN');
+  }, [onAddAnnotation, onToolModeChange]);
+
+  const cancelAnnotationDraft = useCallback(() => {
+    annotationDraftRef.current = null;
+    setAnnotationDraft(null);
+    annotationCircleDragRef.current = null;
+    setAnnotationCircleDrag(null);
+  }, []);
+
+  // Escape cancels an in-progress drawing / returns to Select mode,
+  // wherever focus is (unless typing in a field).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' && e.key !== 'Enter') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Enter' && annotationDraftRef.current) {
+        e.preventDefault();
+        finishAnnotationDraft();
+      } else if (e.key === 'Escape') {
+        if (annotationDraftRef.current || annotationCircleDragRef.current) {
+          cancelAnnotationDraft();
+          onToolModeChange('PAN');
+        } else if (
+          toolMode === 'MARKPOINT' ||
+          toolMode === 'ANNOTATION_CIRCLE' ||
+          toolMode === 'ANNOTATION_POLYGON' ||
+          toolMode === 'ROUTE'
+        ) {
+          onToolModeChange('PAN');
+        }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [toolMode, finishAnnotationDraft, cancelAnnotationDraft, onToolModeChange]);
+
+  /** Hit-test annotations: returns edit drag + selection target. */
+  const findAnnotationHit = (
+    sx: number,
+    sy: number
+  ): { id: string; edit: AnnotationEditDrag | null } | null => {
+    // Handles/points first (selected annotation's radius handle wins).
+    const ordered = [...annotations].sort((a, b) =>
+      a.id === selectedAnnotationId ? -1 : b.id === selectedAnnotationId ? 1 : 0
+    );
+    for (const ann of ordered) {
+      if (ann.kind === 'CIRCLE_ZONE' && ann.id === selectedAnnotationId && ann.points[0]) {
+        const rimGeo = destinationPoint(ann.points[0].lat, ann.points[0].lon, 0, ann.radiusNm ?? 10);
+        const rim = latLonToScreen(rimGeo.lat, rimGeo.lon);
+        if (Math.hypot(rim.x - sx, rim.y - sy) <= 14) {
+          return { id: ann.id, edit: { id: ann.id, mode: 'RADIUS', index: 0 } };
+        }
+      }
+      for (let i = 0; i < ann.points.length; i++) {
+        const sp = latLonToScreen(ann.points[i].lat, ann.points[i].lon);
+        if (Math.hypot(sp.x - sx, sp.y - sy) <= 12) {
+          return { id: ann.id, edit: { id: ann.id, mode: 'POINT', index: i } };
+        }
+      }
+    }
+    // Bodies: circle interior/edge, polygon interior, route segments.
+    for (const ann of ordered) {
+      if (ann.kind === 'CIRCLE_ZONE' && ann.points[0]) {
+        const d = distanceNm(ann.points[0].lat, ann.points[0].lon, screenToLatLon(sx, sy).lat, screenToLatLon(sx, sy).lon);
+        if (d <= (ann.radiusNm ?? 10)) return { id: ann.id, edit: null };
+      } else if (ann.kind === 'POLYGON_ZONE' && ann.points.length >= 3) {
+        const pts = ann.points.map((pt) => latLonToScreen(pt.lat, pt.lon));
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+          if (yi > sy !== yj > sy && sx < ((xj - xi) * (sy - yi)) / (yj - yi) + xi) inside = !inside;
+        }
+        if (inside) return { id: ann.id, edit: null };
+      } else if (ann.kind === 'ROUTE') {
+        for (let i = 0; i + 1 < ann.points.length; i++) {
+          const a = latLonToScreen(ann.points[i].lat, ann.points[i].lon);
+          const b = latLonToScreen(ann.points[i + 1].lat, ann.points[i + 1].lon);
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const len2 = dx * dx + dy * dy;
+          const tt = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((sx - a.x) * dx + (sy - a.y) * dy) / len2));
+          if (Math.hypot(sx - (a.x + tt * dx), sy - (a.y + tt * dy)) <= 8) {
+            return { id: ann.id, edit: null };
+          }
+        }
+      }
+    }
+    return null;
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
@@ -1476,6 +1835,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       dragWatchCreateRef.current = null;
       setDragWatchCreate(null);
       dragWatchEditRef.current = null;
+      annotationEditRef.current = null;
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
@@ -1497,6 +1857,41 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
+    if (e.button === 0 && toolMode === 'MARKPOINT') {
+      onAddAnnotation?.('MARKPOINT', [geo]);
+      onToolModeChange('PAN');
+      return;
+    }
+    if (e.button === 0 && toolMode === 'ANNOTATION_CIRCLE') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const state = { start: geo, cur: geo, moved: false };
+      annotationCircleDragRef.current = state;
+      setAnnotationCircleDrag(state);
+      return;
+    }
+    if (e.button === 0 && (toolMode === 'ANNOTATION_POLYGON' || toolMode === 'ROUTE')) {
+      const kind = toolMode === 'ROUTE' ? 'ROUTE' : 'POLYGON_ZONE';
+      const draft = annotationDraftRef.current;
+      if (draft && draft.kind === kind && draft.points.length > 0) {
+        // Clicking near the first vertex closes a polygon.
+        if (kind === 'POLYGON_ZONE' && draft.points.length >= 3) {
+          const first = latLonToScreen(draft.points[0].lat, draft.points[0].lon);
+          if (Math.hypot(first.x - sx, first.y - sy) <= 12) {
+            finishAnnotationDraft();
+            return;
+          }
+        }
+        const next: AnnotationDraft = { ...draft, points: [...draft.points, geo], cursor: geo };
+        annotationDraftRef.current = next;
+        setAnnotationDraft(next);
+      } else {
+        const next: AnnotationDraft = { kind, points: [geo], cursor: geo };
+        annotationDraftRef.current = next;
+        setAnnotationDraft(next);
+      }
+      return;
+    }
+
     if (!explorerMode && e.button === 0 && toolMode === 'WATCH_ZONE') {
       e.currentTarget.setPointerCapture(e.pointerId);
       const state: DragWatchCreateState = {
@@ -1512,7 +1907,18 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
-    if (e.button === 0) {
+    if (e.button === 0 && toolMode === 'PAN') {
+      const annHit = findAnnotationHit(sx, sy);
+      if (annHit?.edit) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        onSelectAnnotation?.(annHit.id);
+        annotationEditRef.current = annHit.edit;
+        return;
+      }
+      if (annHit) {
+        onSelectAnnotation?.(annHit.id);
+        // fall through to pan; click without drag keeps selection
+      }
       const nearestTrk = explorerMode ? undefined : findNearestTrack(sx, sy, 14);
       if (!nearestTrk) {
         const handleHit = findWatchZoneHandle(sx, sy);
@@ -1564,6 +1970,38 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     } else {
       const nearest = findNearestTrack(sx, sy, 20);
       setHoveredTrackId(nearest ? nearest.id : null);
+    }
+
+    if (annotationDraftRef.current) {
+      const next = { ...annotationDraftRef.current, cursor: geo };
+      annotationDraftRef.current = next;
+      setAnnotationDraft(next);
+    }
+    if (annotationCircleDragRef.current) {
+      const cur = annotationCircleDragRef.current;
+      const startPt = latLonToScreen(cur.start.lat, cur.start.lon);
+      const next = {
+        ...cur,
+        cur: geo,
+        moved: cur.moved || Math.hypot(sx - startPt.x, sy - startPt.y) > 10,
+      };
+      annotationCircleDragRef.current = next;
+      setAnnotationCircleDrag(next);
+      return;
+    }
+    if (annotationEditRef.current) {
+      const edit = annotationEditRef.current;
+      const ann = annotations.find((a) => a.id === edit.id);
+      if (ann && onUpdateAnnotation) {
+        if (edit.mode === 'RADIUS' && ann.points[0]) {
+          const d = distanceNm(ann.points[0].lat, ann.points[0].lon, geo.lat, geo.lon);
+          onUpdateAnnotation(ann.id, { radiusNm: Math.max(0.5, Math.min(500, Math.round(d * 10) / 10)) });
+        } else {
+          const points = ann.points.map((pt, i) => (i === edit.index ? geo : pt));
+          onUpdateAnnotation(ann.id, { points });
+        }
+      }
+      return;
     }
 
     if (dragBraaRef.current) {
@@ -1650,6 +2088,22 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       return;
     }
 
+    if (annotationCircleDragRef.current) {
+      const d = annotationCircleDragRef.current;
+      const radiusNm = d.moved
+        ? Math.max(0.5, Math.min(500, Math.round(distanceNm(d.start.lat, d.start.lon, d.cur.lat, d.cur.lon) * 10) / 10))
+        : 10;
+      onAddAnnotation?.('CIRCLE_ZONE', [d.start], radiusNm);
+      annotationCircleDragRef.current = null;
+      setAnnotationCircleDrag(null);
+      onToolModeChange('PAN');
+      return;
+    }
+    if (annotationEditRef.current) {
+      annotationEditRef.current = null;
+      return;
+    }
+
     if (dragBraaRef.current) {
       const d = dragBraaRef.current;
       const distPx = Math.hypot(
@@ -1723,11 +2177,24 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       const wasClick = !panStateRef.current.moved;
       panStateRef.current.active = false;
       if (wasClick && explorerMode) {
-        const hit = settings.showAirbases
-          ? nearestAirbase(airbases, sx, sy, latLonToScreen, 20)
-          : undefined;
-        onSelectAirbase?.(hit ? hit.id : null);
+        const annHit = findAnnotationHit(sx, sy);
+        if (annHit) {
+          onSelectAnnotation?.(annHit.id);
+        } else {
+          onSelectAnnotation?.(null);
+          const hit = settings.showAirbases
+            ? nearestAirbase(airbases, sx, sy, latLonToScreen, 20)
+            : undefined;
+          onSelectAirbase?.(hit ? hit.id : null);
+        }
       } else if (wasClick) {
+        const annHit = findAnnotationHit(sx, sy);
+        if (annHit) {
+          onSelectAnnotation?.(annHit.id);
+          panStateRef.current.active = false;
+          return;
+        }
+        onSelectAnnotation?.(null);
         const hit = findNearestTrack(sx, sy, 20);
         const additive = e.ctrlKey || e.metaKey || e.shiftKey;
         onSelectTrack(hit ? hit.id : null, additive);
@@ -1813,11 +2280,12 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={() => { if (annotationDraftRef.current) finishAnnotationDraft(); }}
         onKeyDown={handleKeyDown}
         onContextMenu={(e) => e.preventDefault()}
         style={{ touchAction: 'none' }}
         className={`w-full h-full block ${
-          !explorerMode && (toolMode === 'BRAA' || toolMode === 'WATCH_ZONE')
+          toolMode !== 'PAN'
             ? 'cursor-crosshair'
             : hoveredTrackId || hoveredAirbaseId
             ? 'cursor-pointer'
@@ -1825,8 +2293,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         }`}
       />
 
-      {/* Top-Left Scope Tool Overlay (scope only; explorer is read-only) */}
-      {!explorerMode && (
+      {/* Top-Left Scope Tool Overlay (drawing tools in scope + explorer;
+          BRAA/watch-bubble scope only) */}
+      {(true) && (
       <div data-tour="scope-tools" className="absolute top-3 left-3 flex flex-wrap items-center gap-1.5 z-10">
         <div
           className={`flex items-center p-1 rounded-md border shadow-sm ${
@@ -1850,6 +2319,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             <MousePointer className="w-3.5 h-3.5" />
             <span>Select / Pan</span>
           </button>
+          {!explorerMode && (
           <button
             type="button"
             onClick={() => onToolModeChange(toolMode === 'BRAA' ? 'PAN' : 'BRAA')}
@@ -1865,6 +2335,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             <Crosshair className="w-3.5 h-3.5" />
             <span>BRAA Vector</span>
           </button>
+          )}
+          {!explorerMode && (
           <button
             type="button"
             onClick={() => onToolModeChange(toolMode === 'WATCH_ZONE' ? 'PAN' : 'WATCH_ZONE')}
@@ -1880,6 +2352,69 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Watch Bubble</span>
           </button>
+          )}
+          {(
+            [
+              ['MARKPOINT', 'Markpoint', MapPin],
+              ['ANNOTATION_CIRCLE', 'Circle Zone', Circle],
+              ['ANNOTATION_POLYGON', 'Polygon Zone', Hexagon],
+              ['ROUTE', 'Route', RouteIcon],
+            ] as const
+          ).map(([mode, label, Icon]) => (
+            <button
+              key={mode}
+              type="button"
+              data-testid={`tool-${mode.toLowerCase()}`}
+              aria-pressed={toolMode === mode}
+              onClick={() => {
+                cancelAnnotationDraft();
+                onToolModeChange(toolMode === mode ? 'PAN' : mode);
+              }}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                toolMode === mode
+                  ? 'bg-violet-500 text-white font-semibold'
+                  : isLightHud
+                  ? 'hover:bg-slate-100'
+                  : 'hover:bg-slate-800'
+              }`}
+              title={
+                mode === 'MARKPOINT'
+                  ? 'Place a named markpoint (click)'
+                  : mode === 'ANNOTATION_CIRCLE'
+                  ? 'Annotation circle zone (click or drag to size; no alerts)'
+                  : mode === 'ANNOTATION_POLYGON'
+                  ? 'Annotation polygon zone (click vertices, double-click/Enter to close; no alerts)'
+                  : 'Plot a route / measurement line (click waypoints, double-click/Enter to finish)'
+              }
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+          {annotationDraft && (
+            <>
+              <button
+                type="button"
+                data-testid="tool-finish-drawing"
+                onClick={finishAnnotationDraft}
+                className="px-2.5 py-1.5 text-xs font-semibold rounded bg-emerald-500 text-slate-950 whitespace-nowrap shrink-0"
+              >
+                Finish ({annotationDraft.points.length} pts)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelAnnotationDraft();
+                  onToolModeChange('PAN');
+                }}
+                className={`px-2.5 py-1.5 text-xs font-medium rounded whitespace-nowrap shrink-0 ${
+                  isLightHud ? 'hover:bg-slate-100' : 'hover:bg-slate-800'
+                }`}
+              >
+                Cancel
+              </button>
+            </>
+          )}
         </div>
 
         {/* Shape Selector when Watch Bubble Tool is Active */}
@@ -1935,6 +2470,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             ? watchBubbleShape === 'RECTANGLE'
               ? 'Click or drag on scope to set center, length & angle'
               : 'Click or drag on scope to set center & radius'
+            : toolMode === 'MARKPOINT'
+            ? 'Click to place markpoint · Esc cancels'
+            : toolMode === 'ANNOTATION_CIRCLE'
+            ? 'Click or drag to size annotation zone · Esc cancels'
+            : toolMode === 'ANNOTATION_POLYGON'
+            ? 'Click vertices · double-click/Enter closes · Esc cancels'
+            : toolMode === 'ROUTE'
+            ? 'Click waypoints · double-click/Enter finishes · Esc cancels'
+            : explorerMode
+            ? 'Scroll zooms to cursor · drawing tools save per theatre'
             : 'Right-drag for instant BRAA · Scroll zooms to cursor'}
         </div>
       </div>

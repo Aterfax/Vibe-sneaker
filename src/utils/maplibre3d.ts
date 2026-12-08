@@ -1,4 +1,4 @@
-import type { Airbase, RadarTrack, WatchZone } from '../types/gci';
+import type { Airbase, Annotation, RadarTrack, WatchZone } from '../types/gci';
 import { destinationPoint, getWatchZoneRectCorners } from './geo';
 import { clampScaleNm } from './scopePerf';
 
@@ -207,6 +207,54 @@ export function buildWatchZoneFeatures(zones: WatchZone[]): GeoJsonCollection {
  * and only calls setData for them when it changes. Keyed on values,
  * not object identity, because some props are rebuilt per render.
  */
+/** Annotation features for 3D: markpoint points, zone polygons, route lines. */
+export function buildAnnotationFeatures(
+  annotations: Annotation[],
+  selectedAnnotationId: string | null
+): GeoJsonCollection {
+  const features: GeoJsonFeature[] = [];
+  for (const ann of annotations) {
+    const selected = ann.id === selectedAnnotationId ? 1 : 0;
+    if (ann.kind === 'MARKPOINT' && ann.points[0]) {
+      features.push(point(ann.points[0].lon, ann.points[0].lat, {
+        id: ann.id, kind: 'markpoint', name: ann.name, selected,
+      }));
+    } else if (ann.kind === 'CIRCLE_ZONE' && ann.points[0]) {
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [circleRing(ann.points[0].lat, ann.points[0].lon, ann.radiusNm ?? 10)] },
+        properties: { id: ann.id, kind: 'zone', name: ann.name, selected },
+      });
+      features.push(point(ann.points[0].lon, ann.points[0].lat, {
+        id: ann.id, kind: 'zone-label', name: ann.name, selected,
+      }));
+    } else if (ann.kind === 'POLYGON_ZONE' && ann.points.length >= 3) {
+      const ring = ann.points.map((pt): [number, number] => [pt.lon, pt.lat]);
+      ring.push(ring[0]);
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [ring] },
+        properties: { id: ann.id, kind: 'zone', name: ann.name, selected },
+      });
+      features.push(point(ann.points[0].lon, ann.points[0].lat, {
+        id: ann.id, kind: 'zone-label', name: ann.name, selected,
+      }));
+    } else if (ann.kind === 'ROUTE' && ann.points.length >= 2) {
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'LineString', coordinates: ann.points.map((pt) => [pt.lon, pt.lat]) },
+        properties: { id: ann.id, kind: 'route', name: ann.name, selected },
+      });
+      ann.points.forEach((pt, i) => {
+        features.push(point(pt.lon, pt.lat, {
+          id: ann.id, kind: 'waypoint', name: i === 0 ? ann.name : String(i + 1), selected,
+        }));
+      });
+    }
+  }
+  return fc(features);
+}
+
 export function staticSourceKey(args: {
   airbases: Airbase[];
   selectedAirbaseId: string | null;
@@ -215,6 +263,8 @@ export function staticSourceKey(args: {
   ringStepNm: number;
   showRings: boolean;
   watchZones: WatchZone[];
+  annotations?: Annotation[];
+  selectedAnnotationId?: string | null;
 }): string {
   const abs = args.showAirbases
     ? args.airbases.map((ab) => `${ab.id}:${ab.coalition}:${ab.runwayHdg}`).join(',')
@@ -226,8 +276,13 @@ export function staticSourceKey(args: {
         `${z.widthNm},${z.heightNm},${z.angleDeg}:${z.breachedIds.length > 0 ? 1 : 0}`
     )
     .join(',');
+  const anns = (args.annotations ?? [])
+    .map((a) => `${a.id}:${a.kind}:${a.name}:${a.radiusNm ?? ''}:${a.points.map((pt) => `${pt.lat},${pt.lon}`).join(';')}`)
+    .join(',');
   return [
     abs,
+    anns,
+    args.selectedAnnotationId ?? '',
     args.selectedAirbaseId ?? '',
     args.showRings ? `${args.bullseye.name}:${args.bullseye.lat},${args.bullseye.lon}:${args.ringStepNm}` : '',
     zones,

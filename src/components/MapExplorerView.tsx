@@ -1,11 +1,13 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Map as MapIcon, Search, X } from 'lucide-react';
 import { THEATERS } from '../data/theaters/index';
-import type { ScopeSettings, WatchZone } from '../types/gci';
+import type { Annotation, AnnotationKind, GeoPoint, ScopeSettings, WatchZone } from '../types/gci';
 import { airbaseBullseyeBraa, filterAirbases } from '../utils/airbase';
 import { formatCoordinates } from '../utils/coords';
 import { formatBearing } from '../utils/geo';
-import { RadarCanvas } from './RadarCanvas';
+import { RadarCanvas, ScopeToolMode } from './RadarCanvas';
+import { AnnotationPanel } from './AnnotationPanel';
+import { annotationCentroid } from '../utils/annotations';
 
 const MapLibreScope = lazy(() => import('./MapLibreScope'));
 
@@ -26,6 +28,18 @@ interface MapExplorerViewProps {
   onTheaterChange: (theaterId: string) => void;
   onViewportChange: (viewport: ExplorerViewport) => void;
   onSelectAirbase: (airbaseId: string | null) => void;
+  annotationsByTheater: Record<string, Annotation[]>;
+  selectedAnnotationId: string | null;
+  onSelectAnnotation: (id: string | null) => void;
+  annotationHandlersFor: (theaterId: string) => {
+    onAddAnnotation: (kind: AnnotationKind, points: GeoPoint[], radiusNm?: number) => void;
+    onUpdateAnnotation: (id: string, patch: Partial<Annotation>) => void;
+    onRenameAnnotation: (id: string, name: string) => void;
+    onDeleteAnnotation: (id: string) => void;
+    onImportAnnotations: (annotations: Annotation[], mode: 'merge' | 'replace') => void;
+  };
+  toolMode: ScopeToolMode;
+  onToolModeChange: (mode: ScopeToolMode) => void;
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -47,6 +61,12 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
   onTheaterChange,
   onViewportChange,
   onSelectAirbase,
+  annotationsByTheater,
+  selectedAnnotationId,
+  onSelectAnnotation,
+  annotationHandlersFor,
+  toolMode,
+  onToolModeChange,
 }) => {
   const theater = THEATERS.find((t) => t.id === theaterId) ?? THEATERS[0];
   const [query, setQuery] = useState('');
@@ -109,6 +129,8 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
       )
     : null;
 
+  const annotations = annotationsByTheater[theater.id] ?? [];
+  const annHandlers = annotationHandlersFor(theater.id);
   const watchZones = useMemo<WatchZone[]>(
     () =>
       watchZonesByTheater[theater.id] ??
@@ -245,6 +267,29 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
           )}
         </ul>
 
+        <section
+          aria-label="Theatre annotations"
+          className="border-t border-slate-200 dark:border-slate-800 p-4 max-h-[45%] overflow-y-auto shrink-0"
+        >
+          <AnnotationPanel
+            annotations={annotations}
+            selectedAnnotationId={selectedAnnotationId}
+            theaterName={theater.name}
+            bullseye={theater.bullseye}
+            magneticVarDeg={theater.magneticVarDeg}
+            settings={localSettings}
+            onSelectAnnotation={onSelectAnnotation}
+            onRenameAnnotation={annHandlers.onRenameAnnotation}
+            onDeleteAnnotation={annHandlers.onDeleteAnnotation}
+            onUpdateAnnotation={annHandlers.onUpdateAnnotation}
+            onImportAnnotations={annHandlers.onImportAnnotations}
+            onFocusAnnotation={(a) => {
+              const c = annotationCentroid(a);
+              onViewportChange({ ...viewport, centerLat: c.lat, centerLon: c.lon });
+            }}
+          />
+        </section>
+
         {selected && braa && (
           <section
             aria-label="Airbase details"
@@ -327,6 +372,8 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
             bullseye={theater.bullseye}
             airbases={theater.airbases}
             watchZones={watchZones}
+            annotations={annotations}
+            selectedAnnotationId={selectedAnnotationId}
             tracks={[]}
             selectedTrackId={null}
             selectedTrackIds={EMPTY_SET}
@@ -352,6 +399,11 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         airways={theater.airways}
         airbases={theater.airbases}
         watchZones={watchZones}
+        annotations={annotations}
+        selectedAnnotationId={selectedAnnotationId}
+        onSelectAnnotation={onSelectAnnotation}
+        onAddAnnotation={annHandlers.onAddAnnotation}
+        onUpdateAnnotation={annHandlers.onUpdateAnnotation}
         tracks={[]}
         selectedTrackId={null}
         selectedTrackIds={EMPTY_SET}
@@ -359,8 +411,8 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         watchBubbleShape="CIRCLE"
         braaPins={[]}
         settings={localSettings}
-        toolMode="PAN"
-        onToolModeChange={noop}
+        toolMode={toolMode}
+        onToolModeChange={onToolModeChange}
         onWatchBubbleShapeChange={noop}
         onSelectTrack={noop}
         onSelectWatchZone={noop}

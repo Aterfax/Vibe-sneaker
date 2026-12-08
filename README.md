@@ -78,6 +78,23 @@ coalition filter can be drawn, moved and resized on the scope; breaches
 and warning/threat-ring intrusions are logged in the tactical event log
 and threat matrix, with optional audio chimes (off by default).
 
+**Drawing tools and routes.** Markpoint, Circle Zone, Polygon Zone and
+Route tools on the scope toolbar (and in Map Explorer) draw operator
+annotations: named markpoints, inert annotation zones — dashed violet,
+no breach alerts, distinct from watch bubbles — and plotted courses /
+measurement lines with live leg bearing (magnetic/true), leg distance
+and cumulative total. Points and vertices drag to edit, circle zones
+resize by their rim handle, and everything can be renamed or deleted
+from the annotation list in the Layers tab, which also shows geometry
+details: coordinates in the selected format, bullseye BRAA, zone
+radius/area and a route leg table. Annotations persist per theatre in
+browser storage, render in the 3D layer, and are never sent to the
+server. A selected annotation — or all annotations for the theatre —
+exports as GeoJSON, KML (for Google Earth and mission-planning tools)
+or CSV (decimal and formatted coordinates, route leg bearing/distance);
+GeoJSON and KML import back with merge or replace, so a plotted course
+can be shared or archived as a file.
+
 **Clocks, timers and notes.** Three clocks run side by side: ZULU (real
 UTC), LOCAL (browser timezone) and MISSION (live feed, simulation or
 recording reference time). Hack timers can be added, paused and reset from
@@ -110,7 +127,7 @@ clear selection, centre on bullseye, zoom to fit theatre). Arrow keys
 and Enter drive it, Escape closes it, and `?` lists every keyboard
 shortcut.
 
-**Operator state.** Settings, watch zones, warning/threat rings and
+**Operator state.** Settings, watch zones, annotations, warning/threat rings and
 per-track tags are kept per theatre; type tags, profiles and watched-track
 ids are global. Everything — including scratch-pad notes — persists in
 browser `localStorage` only and is never sent to the server, so a reload

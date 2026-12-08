@@ -433,6 +433,66 @@ test.describe('Linesman GCI end to end', () => {
     );
   });
 
+  test('drawing tools: markpoint, route, export GeoJSON, delete, persistence', async ({ page }) => {
+    await gotoLocalSim(page);
+    const canvas = scopeCanvas(page);
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('scope canvas has no bounding box');
+    const at = (fx: number, fy: number) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
+
+    // Place a markpoint.
+    await page.getByTestId('tool-markpoint').click();
+    let pt = at(0.6, 0.35);
+    await page.mouse.click(pt.x, pt.y);
+
+    // Plot a 3-waypoint route and finish with the toolbar button.
+    await page.getByTestId('tool-route').click();
+    for (const [fx, fy] of [[0.35, 0.65], [0.5, 0.5], [0.68, 0.42]] as const) {
+      pt = at(fx, fy);
+      await page.mouse.click(pt.x, pt.y);
+    }
+    await page.getByTestId('tool-finish-drawing').click();
+
+    // Both annotations listed in the Layers tab panel.
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(page.getByTestId('annotation-panel')).toBeVisible();
+    await expect(page.getByTestId('annotation-item')).toHaveCount(2);
+    await expect(page.getByTestId('annotation-item').filter({ hasText: 'Route 1' })).toBeVisible();
+
+    // Export all as GeoJSON and assert download content.
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByTestId('annotation-export-geojson').click();
+    const download = await downloadPromise;
+    const stream = await download.createReadStream();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) chunks.push(chunk as Buffer);
+    const geojson = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    expect(geojson.type).toBe('FeatureCollection');
+    expect(geojson.features).toHaveLength(2);
+    const kinds = geojson.features.map((f: { properties: { linesmanKind: string } }) => f.properties.linesmanKind).sort();
+    expect(kinds).toEqual(['MARKPOINT', 'ROUTE']);
+    const route = geojson.features.find(
+      (f: { properties: { linesmanKind: string } }) => f.properties.linesmanKind === 'ROUTE'
+    );
+    expect(route.geometry.coordinates).toHaveLength(3);
+
+    // Persistence across reload.
+    await expect
+      .poll(async () =>
+        page.evaluate((key) => window.localStorage.getItem(key) ?? '', OPERATOR_STATE_KEY)
+      )
+      .toContain('annotationsByTheater');
+    await page.reload();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Layers & Zones' }).click();
+    await expect(page.getByTestId('annotation-item')).toHaveCount(2);
+
+    // Delete the route via the panel.
+    await page.getByTestId('annotation-item').filter({ hasText: 'Route 1' }).click();
+    await page.getByTestId('annotation-delete').click();
+    await expect(page.getByTestId('annotation-item')).toHaveCount(1);
+  });
+
   test('interface tour walks the views and restores the starting view', async ({ page }) => {
     await gotoLocalSim(page);
     // Start from the roster so view restoration is observable.
@@ -444,13 +504,23 @@ test.describe('Linesman GCI end to end', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Welcome to Linesman GCI' })).toBeVisible();
-    await expect(dialog.getByText('1 / 15')).toBeVisible();
+    // Step count is derived, not hard-coded, so sibling PRs adding tour
+    // steps don't break this test on merge.
+    await expect(dialog.getByText(/^1 \/ \d+$/)).toBeVisible();
+    const nextUntil = async (heading: string) => {
+      for (let i = 0; i < 30; i++) {
+        if (await dialog.getByRole('heading', { name: heading, exact: true }).isVisible().catch(() => false)) return;
+        await dialog.getByRole('button', { name: /Next/ }).click();
+      }
+      throw new Error(`tour never reached step: ${heading}`);
+    };
+
+    await nextUntil('Drawing tools and routes');
+    await expect(page.getByTestId('tool-route')).toBeVisible();
 
     // Step through to Layers: the tour switches view and panel tab itself.
-    for (let i = 0; i < 6; i++) {
-      await dialog.getByRole('button', { name: /Next/ }).click();
-    }
-    await expect(page.getByRole('heading', { name: 'Layers, zones and profiles' })).toBeVisible();
+    await nextUntil('Layers, zones and profiles');
+    await expect(page.getByText('Base Map Layer')).toBeVisible();
     await expect(page.getByText('Base Map Layer')).toBeVisible();
 
     // Next step covers the server-enforced ground-unit selector.
@@ -466,30 +536,16 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();
 
     // Walk the rest: inspector, roster and threat views are shown in turn.
-    for (let i = 0; i < 5; i++) {
-      await dialog.getByRole('button', { name: /Next/ }).click();
-    }
-    await expect(page.getByRole('heading', { name: 'Threat Matrix', exact: true })).toBeVisible();
+    await nextUntil('Threat Matrix');
     await expect(page.getByText('REDFOR Unit Proximity Matrix')).toBeVisible();
 
-    // Next step is the Map Explorer, shown in its own view.
-    await dialog.getByRole('button', { name: /Next/ }).click();
-    await expect(dialog.getByRole('heading', { name: 'Map Explorer', exact: true })).toBeVisible();
+    await nextUntil('Map Explorer');
     await expect(page.getByLabel('Explorer theatre')).toBeVisible();
 
-    // Actions, then the command palette step.
-    await dialog.getByRole('button', { name: /Next/ }).click();
-    await expect(
-      page.getByRole('heading', { name: 'Picture Call and Scratch Pad' })
-    ).toBeVisible();
-    await dialog.getByRole('button', { name: /Next/ }).click();
-    await expect(dialog.getByRole('heading', { name: 'Command palette' })).toBeVisible();
+    await nextUntil('Command palette');
     await expect(page.getByRole('button', { name: 'Open command palette' })).toBeVisible();
 
-    for (let i = 0; i < 2; i++) {
-      await dialog.getByRole('button', { name: /Next/ }).click();
-    }
-    await expect(page.getByRole('heading', { name: 'You are set' })).toBeVisible();
+    await nextUntil('You are set');
     await dialog.getByRole('button', { name: /Finish/ }).click();
     await expect(dialog).toBeHidden();
 
