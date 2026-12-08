@@ -1,5 +1,5 @@
 import React from 'react';
-import { GraduationCap, NotebookPen, Radio } from 'lucide-react';
+import { GraduationCap, NotebookPen, Radio, Search } from 'lucide-react';
 
 export type ActiveWorkspaceView = 'SCOPE' | 'ROSTER' | 'THREATS' | 'EXPLORER';
 
@@ -11,6 +11,7 @@ interface HeaderBarProps {
   scratchPadOpen: boolean;
   onToggleScratchPad: () => void;
   onOpenTour: () => void;
+  onOpenPalette: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -21,6 +22,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   scratchPadOpen,
   onToggleScratchPad,
   onOpenTour,
+  onOpenPalette,
 }) => {
   return (
     <header className="h-13 px-5 flex items-center justify-between gap-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] shrink-0">
@@ -91,6 +93,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
       {/* Zone 3: 1 primary action */}
       <div data-tour="header-actions" className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-tour="command-palette"
+          onClick={onOpenPalette}
+          aria-label="Open command palette"
+          title="Command palette (Ctrl+K)"
+          className="flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Search className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Jump to…</span>
+          <kbd className="hidden md:inline rounded border border-slate-300 dark:border-slate-600 px-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+            Ctrl K
+          </kbd>
+        </button>
         <button
           type="button"
           data-tour="tour-button"

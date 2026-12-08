@@ -1,5 +1,6 @@
 import { SetStateAction, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AcmiImportModal } from './components/AcmiImportModal';
+import { CommandPalette } from './components/CommandPalette';
 import { AirspaceRosterView } from './components/AirspaceRosterView';
 import { ActiveWorkspaceView, HeaderBar } from './components/HeaderBar';
 import { GuidedTour, TourStepId } from './components/GuidedTour';
@@ -152,6 +153,9 @@ function getClientTabId(): string {
 
 export default function App() {
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('SCOPE');
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState<string>('');
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
 
   // Operator-defined preselected servers & read-only whitelist policy from server filesystem
   const [servers, setServers] = useState<TargetServerProfile[]>(INITIAL_OPERATOR_SERVERS);
@@ -262,6 +266,48 @@ export default function App() {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [clearSelection]);
+
+  // Command palette shortcuts: Ctrl/Cmd+K toggles from anywhere
+  // (including text fields); '/' and '?' open it only when not typing,
+  // so canvas keys and form input are never hijacked. The tour owns the
+  // keyboard while it is open.
+  const paletteOpenRef = useRef(paletteOpen);
+  paletteOpenRef.current = paletteOpen;
+  const tourOpenRef = useRef(tourOpen);
+  tourOpenRef.current = tourOpen;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (tourOpenRef.current) return;
+        e.preventDefault();
+        if (paletteOpenRef.current) {
+          setPaletteOpen(false);
+        } else {
+          setPaletteInitialQuery('');
+          setPaletteOpen(true);
+        }
+        return;
+      }
+      if (paletteOpenRef.current || tourOpenRef.current) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== '/' && e.key !== '?') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setPaletteInitialQuery(e.key === '?' ? '?' : '');
+      setPaletteOpen(true);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
   // Load authoritative preselected servers & filesystem whitelist policy from backend.
   // The live connection effect waits for rosterLoaded, so the placeholder
@@ -493,7 +539,6 @@ export default function App() {
   const [serverManagerOpen, setServerManagerOpen] = useState<boolean>(false);
   const [mobilePanel, setMobilePanel] = useState<'left' | 'right' | null>(null);
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('TRACKS');
-  const [tourOpen, setTourOpen] = useState<boolean>(false);
   // Interface state to restore when the tour ends, wherever it was opened.
   const tourReturnRef = useRef<{
     view: ActiveWorkspaceView;
@@ -1270,6 +1315,10 @@ export default function App() {
         scratchPadOpen={scratchPadOpen}
         onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
         onOpenTour={handleOpenTour}
+        onOpenPalette={() => {
+          setPaletteInitialQuery('');
+          setPaletteOpen(true);
+        }}
       />
       <ScratchPad open={scratchPadOpen} onClose={() => setScratchPadOpen(false)} />
 
@@ -1681,6 +1730,72 @@ export default function App() {
         theaters={THEATERS}
         relayPolicy={relayPolicy}
         onSelectServer={handleSelectServer}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        initialQuery={paletteInitialQuery}
+        onClose={() => setPaletteOpen(false)}
+        tracks={tracksWithRadii}
+        trackTags={trackTags}
+        typeTags={typeTags}
+        servers={servers}
+        activeServerId={activeServerId}
+        settings={settings}
+        activeView={activeView}
+        onJumpToTrack={(id) => {
+          const track = tracksRef.current.find((tr) => tr.id === id);
+          if (!track) return;
+          selectSingleTrack(id);
+          setCenterLat(track.lat);
+          setCenterLon(track.lon);
+          setActiveView('SCOPE');
+        }}
+        onOpenTheatreInExplorer={(theaterId) => {
+          handleExplorerTheaterChange(theaterId);
+          setActiveView('EXPLORER');
+        }}
+        onSelectView={setActiveView}
+        onSelectServer={(id) => {
+          handleSelectServer(id);
+          setActiveView('SCOPE');
+        }}
+        onUpdateSettings={handleUpdateSettings}
+        onPictureCall={() => setPictureOpen(true)}
+        onToggleScratchPad={() => setScratchPadOpen((open) => !open)}
+        onOpenTour={handleOpenTour}
+        onClearSelection={clearSelection}
+        onCentreBullseye={() => {
+          if (activeView === 'EXPLORER') {
+            const explorerTheater =
+              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            setExplorerViewport((vp) => ({
+              ...vp,
+              centerLat: explorerTheater.bullseye.lat,
+              centerLon: explorerTheater.bullseye.lon,
+            }));
+          } else {
+            setCenterLat(activeBullseye.lat);
+            setCenterLon(activeBullseye.lon);
+            setActiveView('SCOPE');
+          }
+        }}
+        onZoomFitTheatre={() => {
+          if (activeView === 'EXPLORER') {
+            const explorerTheater =
+              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            setExplorerViewport({
+              centerLat: explorerTheater.centerLat,
+              centerLon: explorerTheater.centerLon,
+              scaleNm: explorerTheater.defaultScaleNmPerScreen,
+            });
+          } else {
+            setCenterLat(theater.centerLat);
+            setCenterLon(theater.centerLon);
+            setScaleNm(theater.defaultScaleNmPerScreen);
+            setActiveView('SCOPE');
+          }
+        }}
       />
 
       <GuidedTour open={tourOpen} onClose={handleCloseTour} onPrepareStep={prepareTourStep} />

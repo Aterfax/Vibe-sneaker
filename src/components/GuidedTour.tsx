@@ -16,6 +16,7 @@ export type TourStepId =
   | 'threats'
   | 'explorer'
   | 'actions'
+  | 'palette'
   | 'import'
   | 'finish';
 
@@ -107,6 +108,13 @@ export const TOUR_STEPS: TourStep[] = [
     title: 'Picture Call and Scratch Pad',
     body: 'Picture Call groups the hostile picture and writes flight-specific bogey-dope calls you can read out or copy as a full radio brief. The Scratch Pad is a persistent notepad for frequencies and timings, stored only in your browser.',
     target: 'header-actions',
+  },
+  {
+    id: 'palette',
+    title: 'Command palette',
+    body: 'Press Ctrl+K (or the Jump to… button) for a keyboard-first palette: jump straight to a track by callsign, type or @tag, open any theatre in the Map Explorer, switch view or feed, change map layer — including the 3D terrain layer — toggle overlays, or run actions like Picture Call. Arrow keys and Enter drive it; ? lists every keyboard shortcut.',
+    tip: 'Theatre results open in Map Explorer, so browsing never disturbs your live picture.',
+    target: 'command-palette',
   },
   {
     id: 'import',

@@ -98,6 +98,18 @@ live objects — no feed connection — with airbase search by name or ICAO,
 click-to-centre at airfield scale, and a details panel giving coordinates
 and bullseye BRAA for the selected airbase.
 
+**Command palette.** `Ctrl`/`Cmd`+`K` (or the **Jump to…** header button,
+or `/` when not typing) opens a keyboard-first palette with grouped,
+fuzzy-searched results: jump to a track by callsign, type or `@tag`
+(selects it and centres the scope), open any of the eleven theatres in
+Map Explorer, switch view (scope, roster, threat matrix, explorer),
+switch feed/server, change map layer — including the 3D terrain layer —
+toggle overlays (airbases, rings, trails, labels, icons), theme, units
+and coordinate format, or run actions (picture call, scratch pad, tour,
+clear selection, centre on bullseye, zoom to fit theatre). Arrow keys
+and Enter drive it, Escape closes it, and `?` lists every keyboard
+shortcut.
+
 **Operator state.** Settings, watch zones, warning/threat rings and
 per-track tags are kept per theatre; type tags, profiles and watched-track
 ids are global. Everything — including scratch-pad notes — persists in

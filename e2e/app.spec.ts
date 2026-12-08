@@ -477,7 +477,16 @@ test.describe('Linesman GCI end to end', () => {
     await expect(dialog.getByRole('heading', { name: 'Map Explorer', exact: true })).toBeVisible();
     await expect(page.getByLabel('Explorer theatre')).toBeVisible();
 
-    for (let i = 0; i < 3; i++) {
+    // Actions, then the command palette step.
+    await dialog.getByRole('button', { name: /Next/ }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Picture Call and Scratch Pad' })
+    ).toBeVisible();
+    await dialog.getByRole('button', { name: /Next/ }).click();
+    await expect(dialog.getByRole('heading', { name: 'Command palette' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open command palette' })).toBeVisible();
+
+    for (let i = 0; i < 2; i++) {
       await dialog.getByRole('button', { name: /Next/ }).click();
     }
     await expect(page.getByRole('heading', { name: 'You are set' })).toBeVisible();
@@ -576,6 +585,50 @@ test.describe('Linesman GCI end to end', () => {
     }
     await page.getByLabel('Map Layer').selectOption('esri-dark-gray');
     await expect(scopeCanvas(page)).toBeVisible();
+  });
+
+  test('command palette jumps to theatre and track, Escape returns focus', async ({ page }) => {
+    await gotoLocalSim(page);
+    await expect(page.getByRole('button', { name: /Contacts \(13\)/ })).toBeVisible();
+
+    // Ctrl+K opens, theatre search + Enter opens Map Explorer on it.
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog', { name: 'Command palette' });
+    await expect(palette).toBeVisible();
+    const search = page.getByLabel('Command palette search');
+    await expect(search).toBeFocused();
+    await search.fill('syria');
+    await expect(palette.getByRole('option', { name: /Syria/ }).first()).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(palette).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Map Explorer' })).toBeVisible();
+    await expect(page.getByLabel('Explorer theatre')).toHaveValue('syria');
+
+    // Track search selects and centres on the scope. Flanker is not the
+    // default selection, so the inspector changing proves the jump.
+    await page.keyboard.press('Control+k');
+    await expect(palette).toBeVisible();
+    await search.fill('flanker 41');
+    await expect(palette.getByRole('option', { name: /Flanker 41/ })).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(palette).toBeHidden();
+    await expect(scopeCanvas(page)).toBeVisible();
+    await expect(page.getByText('Flanker 41').first()).toBeVisible();
+
+    // '?' lists shortcuts; Escape closes and focus returns to the
+    // header button that opened it.
+    const paletteButton = page.getByRole('button', { name: 'Open command palette' });
+    await paletteButton.click();
+    await expect(palette).toBeVisible();
+    await search.fill('?');
+    await expect(
+      palette.getByRole('option', { name: /Open command palette/ }).first()
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(palette).toBeHidden();
+    await expect(paletteButton).toBeFocused();
+    // Selection survived the palette Escape (it must not clear tracks).
+    await expect(page.getByText('Flanker 41').first()).toBeVisible();
   });
 });
 
