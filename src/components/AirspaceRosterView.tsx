@@ -46,7 +46,7 @@ type SortField = 'callsign' | 'coalition' | 'altitudeFt' | 'speedKt' | 'beRange'
 type TagFilter = 'ALL' | 'TAGGED' | 'UNTAGGED';
 
 const selectClass =
-  'px-2 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-cyan-500';
+  'max-w-full px-2 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-cyan-500';
 
 export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
   tracks,
@@ -245,7 +245,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
 
   return (
     <div data-tour="roster" className="flex-1 overflow-auto p-6 bg-slate-50 dark:bg-[#070B11]">
-      <div className="max-w-6xl mx-auto space-y-4">
+      <div className="w-full max-w-[1600px] mx-auto space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
@@ -295,7 +295,7 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search callsign, type, pilot, @tag..."
             aria-label="Roster search"
-            className="px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500 w-64"
+            className="px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-cyan-500 w-64 max-w-full"
           />
           <select
             value={domainFilter}
@@ -362,8 +362,21 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
           </div>
         )}
 
-        <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+        <div data-testid="roster-table-scroll" className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1018] overflow-x-auto">
+          <table className="w-full text-left border-collapse table-fixed">
+            <colgroup>
+              <col className="w-9" />
+              <col style={{ width: '13%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '12%' }} />
+              <col style={{ width: '12%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '6%' }} />
+              <col style={{ width: '8%' }} />
+              <col style={{ width: '13%' }} />
+              <col className="w-[7.5rem]" />
+            </colgroup>
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-900/50">
                 <th className="py-2.5 px-3 w-8">
@@ -394,41 +407,41 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                     className="accent-cyan-500"
                   />
                 </th>
-                <th className="py-2.5 px-4">
-                  <button type="button" onClick={() => handleSort('callsign')} className="flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
+                <th className="py-2.5 px-3 overflow-hidden">
+                  <button type="button" onClick={() => handleSort('callsign')} className="flex max-w-full items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Callsign</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3">
-                  <button type="button" onClick={() => handleSort('coalition')} className="flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
-                    <span>Coalition · Role</span>
+                <th className="py-2.5 px-2 overflow-hidden">
+                  <button type="button" onClick={() => handleSort('coalition')} className="flex max-w-full items-center gap-1 hover:text-slate-900 dark:hover:text-white">
+                    <span className="truncate">Coalition · Role</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3">Airframe / Platform</th>
-                <th className="py-2.5 px-3">Tags</th>
-                <th className="py-2.5 px-3 text-right">
+                <th className="py-2.5 px-2 overflow-hidden"><span className="block truncate" title="Airframe / Platform">Airframe / Platform</span></th>
+                <th className="py-2.5 px-2 overflow-hidden"><span className="block truncate">Tags</span></th>
+                <th className="py-2.5 px-2 text-right overflow-hidden">
                   <button type="button" onClick={() => handleSort('altitudeFt')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Altitude</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3 text-right">
+                <th className="py-2.5 px-2 text-right overflow-hidden">
                   <button type="button" onClick={() => handleSort('speedKt')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Speed</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3 text-right">Heading</th>
-                <th className="py-2.5 px-3 text-right">
+                <th className="py-2.5 px-2 text-right overflow-hidden"><span className="block truncate">Heading</span></th>
+                <th className="py-2.5 px-2 text-right overflow-hidden">
                   <button type="button" onClick={() => handleSort('beRange')} className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white">
                     <span>Bullseye</span>
                     <ArrowUpDown className="w-3 h-3" />
                   </button>
                 </th>
-                <th className="py-2.5 px-3">Coordinates</th>
-                <th className="py-2.5 px-4 text-right">Actions</th>
+                <th className="py-2.5 px-2 overflow-hidden"><span className="block truncate">Coordinates</span></th>
+                <th className="py-2.5 px-3 text-right overflow-hidden">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
@@ -464,12 +477,15 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                       className="accent-cyan-500"
                     />
                   </td>
-                  <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
-                    {track.callsign}
+                  <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-slate-100 overflow-hidden">
+                    <span className="block truncate" title={track.pilot ? `${track.callsign} (${track.pilot})` : track.callsign}>
+                      {track.callsign}
+                    </span>
                   </td>
-                  <td className="py-2.5 px-3">
+                  <td className="py-2.5 px-2 overflow-hidden">
+                    <span className="flex min-w-0 items-baseline">
                     <span
-                      className={`font-medium ${
+                      className={`shrink-0 font-medium ${
                         track.coalition === 'BLUE'
                           ? 'text-[#005BBB] dark:text-[#38BDF8]'
                           : track.coalition === 'RED'
@@ -483,12 +499,13 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                         ? 'REDFOR'
                         : 'NEUTRAL'}
                     </span>
-                    <span className="text-slate-400 mx-1.5">·</span>
-                    <span className="text-slate-600 dark:text-slate-400">{track.role}</span>
+                    <span className="text-slate-400 mx-1.5 shrink-0">·</span>
+                    <span className="truncate text-slate-600 dark:text-slate-400" title={track.role}>{track.role}</span>
+                    </span>
                   </td>
-                  <td className="py-2.5 px-3 text-slate-700 dark:text-slate-300">{track.type}</td>
-                  <td className="py-2.5 px-3">
-                    <div className="flex flex-wrap gap-1">
+                  <td className="py-2.5 px-2 text-slate-700 dark:text-slate-300 overflow-hidden"><span className="block truncate" title={track.type}>{track.type}</span></td>
+                  <td className="py-2.5 px-2 overflow-hidden">
+                    <div className="flex flex-wrap gap-1 min-w-0">
                       {tags.map((tag) => {
                         const typeDerived = !ownTags.includes(tag) && fromType.includes(tag);
                         return (
@@ -501,8 +518,8 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                             }
                             className={
                               typeDerived
-                                ? 'px-1.5 py-0.5 rounded border border-dashed border-cyan-300 dark:border-cyan-700 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
-                                : 'px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 border border-cyan-200 dark:border-cyan-800 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
+                                ? 'max-w-full truncate px-1.5 py-0.5 rounded border border-dashed border-cyan-300 dark:border-cyan-700 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
+                                : 'max-w-full truncate px-1.5 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950 border border-cyan-200 dark:border-cyan-800 text-[11px] font-mono text-cyan-700 dark:text-cyan-300'
                             }
                           >
                             @{tag}
@@ -511,29 +528,31 @@ export const AirspaceRosterView: React.FC<AirspaceRosterViewProps> = ({
                       })}
                     </div>
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap overflow-hidden text-ellipsis tabular-nums text-slate-800 dark:text-slate-200">
                     {track.domain === 'SEA'
                       ? 'SURF'
                       : track.domain === 'GROUND'
                       ? 'GND'
                       : formatAltitude(track.altitudeFt, settings.units)}
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap overflow-hidden text-ellipsis tabular-nums text-slate-800 dark:text-slate-200">
                     {formatSpeed(track.speedKt, settings.units)}
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap overflow-hidden text-ellipsis tabular-nums text-slate-700 dark:text-slate-300">
                     {formatBearing(
                       settings.useMagnetic ? track.headingDeg - magneticVarDeg : track.headingDeg
                     )}
                     °
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-cyan-700 dark:text-cyan-400">
+                  <td className="py-2.5 px-2 text-right font-mono whitespace-nowrap overflow-hidden text-ellipsis tabular-nums text-cyan-700 dark:text-cyan-400">
                     {be.formatted}
                   </td>
-                  <td className="py-2.5 px-3 font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {formatCoordinates(track.lat, track.lon, settings.coordinateFormat)}
+                  <td className="py-2.5 px-2 font-mono tabular-nums text-slate-500 dark:text-slate-400 overflow-hidden">
+                    <span className="block truncate" title={formatCoordinates(track.lat, track.lon, settings.coordinateFormat)}>
+                      {formatCoordinates(track.lat, track.lon, settings.coordinateFormat)}
+                    </span>
                   </td>
-                  <td className="py-2.5 px-4 text-right">
+                  <td className="py-2.5 px-3 text-right overflow-hidden">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"

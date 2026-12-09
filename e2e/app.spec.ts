@@ -212,6 +212,43 @@ test.describe('Linesman GCI end to end', () => {
     await expect(page.getByText('Profile rings: WR 40 NM TR 20 NM')).toBeVisible();
   });
 
+  test('roster fits without horizontal scroll with long content', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    // Long unbreakable type tags (as on busy servers with long names)
+    // must truncate/wrap inside their column, not widen the table.
+    await page.addInitScript(
+      ([key, value]) => {
+        try {
+          window.localStorage.setItem(key, value);
+        } catch {
+          // storage unavailable
+        }
+      },
+      [
+        OPERATOR_STATE_KEY,
+        JSON.stringify({
+          typeTags: {
+            'f-16cm block 50': [
+              'very-long-unbreakable-tag-name-0123456789',
+              'another-extremely-long-tag-for-roster',
+              'third-long-tag-that-would-overflow',
+            ],
+            'f/a-18c lot 20': ['carrier-air-wing-long-tag-name-012345'],
+          },
+        }),
+      ] as const
+    );
+    await gotoLocalSim(page);
+    await page.getByRole('button', { name: 'Airspace Roster' }).click();
+    await expect(page.getByRole('heading', { name: 'Airspace Contact Roster' })).toBeVisible();
+    await expect(page.getByText(/very-long-unbreakable/).first()).toBeVisible();
+    const overflow = await page.getByTestId('roster-table-scroll').evaluate((el) => ({
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth + 1);
+  });
+
   test('public roster API and server manager never expose endpoints', async ({ page, request }) => {
     const res = await request.get('/api/tacview/servers');
     expect(res.ok()).toBeTruthy();
