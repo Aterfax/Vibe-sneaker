@@ -20,6 +20,8 @@ import {
   isPrivateOrRestrictedIp,
   parseBooleanEnv,
   parseBoundedInt,
+  parseTrustedProxyIps,
+  trustForwardedHeaders,
   sanitizeHostInput,
   toPublicRelayPolicy,
   toPublicServerList,
@@ -37,6 +39,20 @@ const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 // Only honour X-Forwarded-For when the operator runs a trusted reverse proxy
 // in front of this process; otherwise it is client-spoofable.
 const TRUST_PROXY = parseBooleanEnv(process.env.TRUST_PROXY, false);
+// Optional allowlist of reverse-proxy peer IPs/CIDRs allowed to supply
+// forwarded client-IP headers. When set it supersedes TRUST_PROXY:
+// headers are honoured only from listed peers (fail closed on typos).
+const TRUSTED_PROXIES = parseTrustedProxyIps(process.env.TRUSTED_PROXY_IPS);
+if (TRUSTED_PROXIES.invalidEntries.length > 0) {
+  console.warn(
+    `Ignoring invalid TRUSTED_PROXY_IPS entries: ${TRUSTED_PROXIES.invalidEntries.join(', ')}`
+  );
+}
+if (TRUSTED_PROXIES.configured && TRUSTED_PROXIES.validEntries === 0) {
+  console.warn(
+    'TRUSTED_PROXY_IPS is set but has no valid entries; forwarded client-IP headers will never be honoured.'
+  );
+}
 // Optional single-value client-IP header the trusted proxy overwrites (e.g.
 // cf-connecting-ip behind Cloudflare, which appends to X-Forwarded-For
 // instead of replacing it, leaving the first XFF entry spoofable).
@@ -100,12 +116,27 @@ const streamAttemptLimiter = new AttemptRateLimiter(STREAM_ATTEMPTS_PER_MINUTE, 
 /**
  * Rate limiter for production static-file serving and the SPA fallback.
  * Keyed with the same client-IP logic as the stream caps: forwarded headers
- * are only honoured under TRUST_PROXY (with CLIENT_IP_HEADER taking
+ * are only honoured from trusted proxy peers (TRUSTED_PROXY_IPS allowlist
+ * when configured, else TRUST_PROXY; CLIENT_IP_HEADER taking
  * precedence), so the key is not spoofable via X-Forwarded-For when no
  * trusted proxy is declared. express-rate-limit's own proxy validations are
  * disabled because that handling is done here, deliberately, instead of via
  * Express's `trust proxy` setting.
  */
+/**
+ * Client IP for per-IP limits, from forwarded headers only when the socket
+ * peer is a trusted proxy (TRUSTED_PROXY_IPS allowlist if configured, else
+ * the TRUST_PROXY boolean).
+ */
+function resolveClientIp(req: Request): string {
+  return getClientIp(
+    req.headers['x-forwarded-for'],
+    req.socket.remoteAddress,
+    trustForwardedHeaders(req.socket.remoteAddress, TRUST_PROXY, TRUSTED_PROXIES),
+    CLIENT_IP_HEADER ? req.headers[CLIENT_IP_HEADER] : undefined
+  );
+}
+
 function createStaticRateLimiter() {
   return rateLimit({
     windowMs: 60_000,
@@ -113,15 +144,7 @@ function createStaticRateLimiter() {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: 'Too many requests, please try again later.',
-    keyGenerator: (req: Request) =>
-      ipKeyGenerator(
-        getClientIp(
-          req.headers['x-forwarded-for'],
-          req.socket.remoteAddress,
-          TRUST_PROXY,
-          CLIENT_IP_HEADER ? req.headers[CLIENT_IP_HEADER] : undefined
-        )
-      ),
+    keyGenerator: (req: Request) => ipKeyGenerator(resolveClientIp(req)),
     validate: { trustProxy: false, xForwardedForHeader: false },
   });
 }
@@ -656,12 +679,7 @@ async function startServer(): Promise<void> {
   // ports, or credentials. Viewers of the same server share one upstream
   // Tacview socket via fan-out (see UpstreamHub above).
   app.post('/api/tacview/stream', (req: Request, res: Response) => {
-    const clientIp = getClientIp(
-      req.headers['x-forwarded-for'],
-      req.socket.remoteAddress,
-      TRUST_PROXY,
-      CLIENT_IP_HEADER ? req.headers[CLIENT_IP_HEADER] : undefined
-    );
+    const clientIp = resolveClientIp(req);
     const rawClientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
     const clientKey =
       rawClientId && /^[a-zA-Z0-9_-]{8,80}$/.test(rawClientId) ? `${clientIp}:${rawClientId}` : '';

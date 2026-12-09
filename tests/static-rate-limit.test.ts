@@ -31,6 +31,7 @@ async function startServer(env: Record<string, string>): Promise<RunningServer> 
       HOST: '127.0.0.1',
       PORT: String(port),
       STATIC_REQUESTS_PER_MINUTE: String(LIMIT),
+      TRUSTED_PROXY_IPS: '',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -173,6 +174,74 @@ describe('static file rate limiting with CLIENT_IP_HEADER (integration)', () => 
       await fetchStatus(server.port, { 'CF-Connecting-IP': 'garbage-again' }),
       429,
       'invalid cf-connecting-ip without XFF should share the socket-address bucket'
+    );
+  });
+});
+
+describe('static file rate limiting with TRUSTED_PROXY_IPS (integration)', () => {
+  // The test client connects from 127.0.0.1, so listing it makes the test
+  // client a trusted proxy peer; listing only another address makes it an
+  // untrusted direct client whose forwarded headers must be ignored.
+  let untrustedPeer: RunningServer;
+  let trustedPeer: RunningServer;
+
+  before(async () => {
+    untrustedPeer = await startServer({
+      TRUST_PROXY: 'true',
+      CLIENT_IP_HEADER: 'cf-connecting-ip',
+      TRUSTED_PROXY_IPS: '192.0.2.1',
+    });
+    trustedPeer = await startServer({
+      // No TRUST_PROXY boolean: the allowlist alone declares trust.
+      TRUST_PROXY: 'false',
+      CLIENT_IP_HEADER: 'cf-connecting-ip',
+      TRUSTED_PROXY_IPS: '127.0.0.0/8',
+    });
+  });
+
+  after(() => {
+    untrustedPeer.process.kill('SIGTERM');
+    trustedPeer.process.kill('SIGTERM');
+  });
+
+  test('peer not in allowlist: spoofed headers ignored despite TRUST_PROXY=true', async () => {
+    // Every request claims a different client via both headers; all must
+    // bucket on the socket address, so the limit still bites.
+    for (let i = 0; i < LIMIT; i++) {
+      const status = await fetchStatus(untrustedPeer.port, {
+        'CF-Connecting-IP': `198.51.100.${i + 1}`,
+        'X-Forwarded-For': `203.0.113.${i + 1}`,
+      });
+      assert.notEqual(status, 429, `request ${i + 1} should not be rate limited`);
+    }
+    assert.equal(
+      await fetchStatus(untrustedPeer.port, {
+        'CF-Connecting-IP': '198.51.100.99',
+        'X-Forwarded-For': '203.0.113.99',
+      }),
+      429,
+      'untrusted peer must not evade the limit by spoofing forwarded headers'
+    );
+  });
+
+  test('peer in allowlist: header honoured without TRUST_PROXY boolean', async () => {
+    const clientA = '198.51.100.20';
+    const clientB = '198.51.100.21';
+    for (let i = 0; i < LIMIT; i++) {
+      const status = await fetchStatus(trustedPeer.port, {
+        'CF-Connecting-IP': clientA,
+      });
+      assert.notEqual(status, 429, `client A request ${i + 1} should not be rate limited`);
+    }
+    assert.equal(
+      await fetchStatus(trustedPeer.port, { 'CF-Connecting-IP': clientA }),
+      429,
+      'exhausted client A bucket should be limited'
+    );
+    assert.notEqual(
+      await fetchStatus(trustedPeer.port, { 'CF-Connecting-IP': clientB }),
+      429,
+      'client B should have its own bucket via the trusted peer'
     );
   });
 });

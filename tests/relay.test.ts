@@ -8,6 +8,8 @@ import {
   isPrivateOrRestrictedIp,
   parseBooleanEnv,
   parseBoundedInt,
+  parseTrustedProxyIps,
+  trustForwardedHeaders,
   sanitizeHostInput,
   toPublicRelayPolicy,
   toPublicServerList,
@@ -44,6 +46,82 @@ describe('getClientIp', () => {
     assert.equal(getClientIp('1.2.3.4', '10.0.0.9', false, '203.0.113.7'), '10.0.0.9');
     assert.equal(getClientIp('1.2.3.4, 10.0.0.1', '10.0.0.9', true, 'not-an-ip'), '1.2.3.4');
     assert.equal(getClientIp(undefined, '10.0.0.9', true, ''), '10.0.0.9');
+  });
+});
+
+describe('parseTrustedProxyIps', () => {
+  test('unset or empty means unconfigured and trusts nobody by itself', () => {
+    for (const raw of [undefined, '', '  ', ', ,']) {
+      const list = parseTrustedProxyIps(raw);
+      assert.equal(list.configured, false);
+      assert.equal(list.validEntries, 0);
+      assert.equal(list.isTrusted('127.0.0.1'), false);
+    }
+  });
+
+  test('matches exact IPv4 and IPv6 addresses', () => {
+    const list = parseTrustedProxyIps('127.0.0.1, ::1');
+    assert.equal(list.configured, true);
+    assert.equal(list.validEntries, 2);
+    assert.equal(list.isTrusted('127.0.0.1'), true);
+    assert.equal(list.isTrusted('127.0.0.2'), false);
+    assert.equal(list.isTrusted('::1'), true);
+    assert.equal(list.isTrusted('::2'), false);
+    assert.equal(list.isTrusted(undefined), false);
+    assert.equal(list.isTrusted('not-an-ip'), false);
+  });
+
+  test('matches CIDR ranges including boundaries', () => {
+    const list = parseTrustedProxyIps('10.0.0.0/8, 192.168.1.0/24, 2001:db8::/32');
+    assert.equal(list.isTrusted('10.0.0.0'), true);
+    assert.equal(list.isTrusted('10.255.255.255'), true);
+    assert.equal(list.isTrusted('11.0.0.0'), false);
+    assert.equal(list.isTrusted('192.168.1.255'), true);
+    assert.equal(list.isTrusted('192.168.2.1'), false);
+    assert.equal(list.isTrusted('2001:db8:ffff::1'), true);
+    assert.equal(list.isTrusted('2001:db9::1'), false);
+  });
+
+  test('normalises IPv4-mapped IPv6 peers and entries', () => {
+    const list = parseTrustedProxyIps('127.0.0.1, 10.0.0.0/8');
+    assert.equal(list.isTrusted('::ffff:127.0.0.1'), true);
+    assert.equal(list.isTrusted('::ffff:10.1.2.3'), true);
+    assert.equal(list.isTrusted('::ffff:11.1.2.3'), false);
+    const mapped = parseTrustedProxyIps('::ffff:127.0.0.1, ::ffff:10.0.0.0/104');
+    assert.equal(mapped.isTrusted('127.0.0.1'), true);
+    assert.equal(mapped.isTrusted('10.9.9.9'), true);
+    assert.equal(mapped.isTrusted('11.9.9.9'), false);
+  });
+
+  test('invalid entries are ignored and reported; valid ones still apply', () => {
+    const list = parseTrustedProxyIps('nonsense, 127.0.0.1, 10.0.0.0/33, 999.1.1.1, ::1/129, 10.0.0.0/-1');
+    assert.equal(list.configured, true);
+    assert.equal(list.validEntries, 1);
+    assert.deepEqual(list.invalidEntries, [
+      'nonsense',
+      '10.0.0.0/33',
+      '999.1.1.1',
+      '::1/129',
+      '10.0.0.0/-1',
+    ]);
+    assert.equal(list.isTrusted('127.0.0.1'), true);
+    assert.equal(list.isTrusted('10.0.0.1'), false);
+  });
+
+  test('configured list supersedes the TRUST_PROXY boolean', () => {
+    const list = parseTrustedProxyIps('127.0.0.1');
+    // Listed peer trusted even without the boolean; unlisted peer not
+    // trusted even with it.
+    assert.equal(trustForwardedHeaders('127.0.0.1', false, list), true);
+    assert.equal(trustForwardedHeaders('203.0.113.9', true, list), false);
+    // All-invalid list trusts nobody, boolean notwithstanding (fail closed).
+    const broken = parseTrustedProxyIps('not-an-ip');
+    assert.equal(trustForwardedHeaders('127.0.0.1', true, broken), false);
+    // Unconfigured: legacy boolean behaviour unchanged.
+    const unset = parseTrustedProxyIps(undefined);
+    assert.equal(trustForwardedHeaders('203.0.113.9', true, unset), true);
+    assert.equal(trustForwardedHeaders('203.0.113.9', false, unset), false);
+    assert.equal(trustForwardedHeaders('203.0.113.9', true, undefined), true);
   });
 });
 

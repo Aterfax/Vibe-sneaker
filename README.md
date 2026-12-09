@@ -332,7 +332,15 @@ by direct clients. Note some proxies (Cloudflare) append the real address
 to a client-supplied `X-Forwarded-For` instead of replacing it, leaving
 its first entry spoofable; behind Cloudflare also set
 `CLIENT_IP_HEADER=cf-connecting-ip` so limits use the header Cloudflare
-overwrites.
+overwrites. For defence in depth, set `TRUSTED_PROXY_IPS` to a
+comma-separated list of your proxy's peer IPs/CIDRs (IPv4 and IPv6, e.g.
+`127.0.0.1,::1` for a same-host proxy): when set it supersedes
+`TRUST_PROXY`, and forwarded headers are honoured only from listed peers,
+so a direct client cannot spoof them even if it can reach the process.
+Invalid entries are ignored with a startup warning, and a list with no
+valid entries trusts nobody. Behind a CDN the list would be its published
+ranges, which change over time — keep it updated and still restrict
+origin access at the network layer where you can.
 
 Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
 `MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30),
