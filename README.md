@@ -336,6 +336,9 @@ overwrites.
 
 Useful limits (environment variables): `MAX_STREAMS_PER_IP` (10),
 `MAX_STREAMS_TOTAL` (50), `STREAM_ATTEMPTS_PER_MINUTE` (30),
+`STATIC_REQUESTS_PER_MINUTE` (600; production static-asset/SPA-fallback
+requests per client IP, keyed with the same trusted-proxy rules as the
+stream caps),
 `UPSTREAM_IDLE_GRACE_MS` (10000; how long a shared upstream is held after
 the last viewer leaves, so refreshes reuse it), and
 `MAX_SUBSCRIBER_BUFFER_BYTES` (4194304; slow-viewer disconnect threshold).

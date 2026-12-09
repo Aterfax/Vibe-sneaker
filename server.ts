@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import type { ErrorRequestHandler, NextFunction, Request, Response } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import {
   AcmiSnapshot,
   AttemptRateLimiter,
@@ -51,6 +52,16 @@ const STREAM_ATTEMPTS_PER_MINUTE = parseBoundedInt(
   1,
   100000
 );
+// Static asset / SPA fallback requests per minute per client IP (production
+// only). Generous: a page load fetches a handful of chunks, so this allows
+// many loads per minute behind a shared NAT/proxy while bounding filesystem
+// abuse (CodeQL js/missing-rate-limiting).
+const STATIC_REQUESTS_PER_MINUTE = parseBoundedInt(
+  process.env.STATIC_REQUESTS_PER_MINUTE,
+  600,
+  1,
+  100000
+);
 const DEFAULT_ALLOWED_HOSTS = ['*.hoggitworld.com', 'atwar.online', '*.victorromeosierra.com'];
 const DEFAULT_ALLOWED_PORTS = [42674, 42675, 42676, 42677, 42678, 42679, 42680];
 const CONNECT_TIMEOUT_MS = 7000;
@@ -85,6 +96,35 @@ const activeStreamsByIp = new Map<string, number>();
 const activeStreamByClientId = new Map<string, ActiveStreamEntry>();
 const activeStreamEntries = new Set<ActiveStreamEntry>();
 const streamAttemptLimiter = new AttemptRateLimiter(STREAM_ATTEMPTS_PER_MINUTE, 60_000);
+
+/**
+ * Rate limiter for production static-file serving and the SPA fallback.
+ * Keyed with the same client-IP logic as the stream caps: forwarded headers
+ * are only honoured under TRUST_PROXY (with CLIENT_IP_HEADER taking
+ * precedence), so the key is not spoofable via X-Forwarded-For when no
+ * trusted proxy is declared. express-rate-limit's own proxy validations are
+ * disabled because that handling is done here, deliberately, instead of via
+ * Express's `trust proxy` setting.
+ */
+function createStaticRateLimiter() {
+  return rateLimit({
+    windowMs: 60_000,
+    limit: STATIC_REQUESTS_PER_MINUTE,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: 'Too many requests, please try again later.',
+    keyGenerator: (req: Request) =>
+      ipKeyGenerator(
+        getClientIp(
+          req.headers['x-forwarded-for'],
+          req.socket.remoteAddress,
+          TRUST_PROXY,
+          CLIENT_IP_HEADER ? req.headers[CLIENT_IP_HEADER] : undefined
+        )
+      ),
+    validate: { trustProxy: false, xForwardedForHeader: false },
+  });
+}
 let activeStreamsTotal = 0;
 
 function resolveConfigFilePath(): string {
@@ -883,10 +923,15 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
+    // Rate-limit filesystem access (static assets and the SPA fallback).
+    // Separate limiter instances so a fallback request, which passes the
+    // static middleware first, is not double-counted against one bucket.
+    // API/health routes are registered earlier and never reach these, so
+    // container health checks are unaffected.
+    app.use(createStaticRateLimiter(), express.static(distPath));
     // Express 5 / path-to-regexp v8: bare '*' wildcards are rejected;
     // a named splat is required for the SPA fallback.
-    app.get('/*splat', (_req: Request, res: Response) => {
+    app.get('/*splat', createStaticRateLimiter(), (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
