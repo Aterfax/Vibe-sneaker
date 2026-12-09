@@ -17,8 +17,10 @@ map explorer and an operator scratch pad, fed by:
 - a built-in local simulation (Caucasus, Persian Gulf and Syria carry
   hand-authored simulation traffic), or
 - imported Tacview recordings — zipped `.acmi` or uncompressed `.txt.acmi`,
-  up to 256 MB — parsed locally in a background worker with progress, then
-  played back on a scrubbable timeline. A built-in sample sortie is
+  up to 256 MB — stream-parsed locally in a background worker with
+  progress (never uploaded, and never fully loaded into memory, so
+  full-length server recordings import comfortably), then played back
+  on a scrubbable timeline. A built-in sample sortie is
   included for trying playback without a recording.
 
 ## Features

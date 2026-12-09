@@ -1,4 +1,13 @@
-import { AcmiFrame, AcmiMission, Coalition, RadarTrack, TrackDomain, TrackRole } from '../types/gci';
+import {
+  AcmiFrame,
+  AcmiMission,
+  AcmiStoredTrack,
+  AcmiTrackMeta,
+  Coalition,
+  RadarTrack,
+  TrackDomain,
+  TrackRole,
+} from '../types/gci';
 import { bearingDeg, distanceNm } from './geo';
 
 interface RawEntityState {
@@ -24,6 +33,16 @@ interface RawEntityState {
   derivLon?: number;
   derivAltMeters?: number;
   derivTimeSec?: number;
+  // Caches derived from type/name/pilot/callsign. A server recording has
+  // millions of update lines; recomputing inclusion (regexes, uppercase
+  // copies), domain/role and the display callsign for every line is the
+  // parser's main CPU and allocation cost. Invalidated in
+  // applyEntityAttributes when a relevant attribute changes.
+  includedCache?: boolean;
+  excludedLockedCache?: boolean;
+  isBullseyeCache?: boolean;
+  domainRoleCache?: { domain: TrackDomain; role: TrackRole };
+  callsignCache?: string;
 }
 
 function newRawEntity(id: string, refLon: number, refLat: number): RawEntityState {
@@ -131,42 +150,74 @@ function getTypeTokens(rawType: string): Set<string> {
   );
 }
 
+const EXCLUDED_TYPE_MARKERS = [
+  'NAVAID',
+  'WEAPON',
+  'MISSILE',
+  'BOMB',
+  'PROJECTILE',
+  'SHELL',
+  'ROCKET',
+  'DECOY',
+  'CHAFF',
+  'FLARE',
+  'SHRAPNEL',
+  'MISC',
+  'PARACHUTIST',
+  'STATIC',
+  'INFANTRY',
+  'HUMAN',
+];
+
 function shouldIncludeAcmiEntity(ent: RawEntityState): boolean {
   if (!ent.hasPosition || !Number.isFinite(ent.lat) || !Number.isFinite(ent.lon)) return false;
-  if (!ent.hasType && ent.name === 'Unknown') return false;
+  if (ent.includedCache !== undefined) return ent.includedCache;
 
+  let included: boolean;
+  if (!ent.hasType && ent.name === 'Unknown') {
+    included = false;
+  } else {
+    const t = ent.type.toUpperCase();
+    if (EXCLUDED_TYPE_MARKERS.some((marker) => t.includes(marker))) {
+      included = false;
+    } else {
+      const tokens = getTypeTokens(ent.type);
+      if (tokens.has('AIR') || tokens.has('SEA') || tokens.has('WATERCRAFT')) {
+        included = true;
+      } else if (tokens.has('GROUND')) {
+        included = RADAR_EMITTER_RE.test(ent.name);
+      } else {
+        included = true;
+      }
+    }
+  }
+  ent.includedCache = included;
+  return included;
+}
+
+/**
+ * Entities whose type alone excludes them (chaff, weapons, projectiles…)
+ * make up the overwhelming majority of objects in a server recording.
+ * Once the type is known, their update lines can be skipped almost
+ * entirely; only a later Type= change can bring one back, and the caller
+ * checks for that. Bullseyes are exempt: their position/colour still
+ * need tracking for bullseye detection.
+ */
+function isExcludedLocked(ent: RawEntityState): boolean {
+  if (!ent.hasType) return false;
+  if (ent.excludedLockedCache !== undefined) return ent.excludedLockedCache;
   const t = ent.type.toUpperCase();
-  if (
-    t.includes('NAVAID') ||
-    t.includes('WEAPON') ||
-    t.includes('MISSILE') ||
-    t.includes('BOMB') ||
-    t.includes('PROJECTILE') ||
-    t.includes('SHELL') ||
-    t.includes('ROCKET') ||
-    t.includes('DECOY') ||
-    t.includes('CHAFF') ||
-    t.includes('FLARE') ||
-    t.includes('SHRAPNEL') ||
-    t.includes('MISC') ||
-    t.includes('PARACHUTIST') ||
-    t.includes('STATIC') ||
-    t.includes('INFANTRY') ||
-    t.includes('HUMAN')
-  ) {
-    return false;
-  }
+  const locked =
+    !t.includes('BULLSEYE') && EXCLUDED_TYPE_MARKERS.some((marker) => t.includes(marker));
+  ent.excludedLockedCache = locked;
+  return locked;
+}
 
-  const tokens = getTypeTokens(ent.type);
-  if (tokens.has('AIR') || tokens.has('SEA') || tokens.has('WATERCRAFT')) {
-    return true;
-  }
-
-  if (tokens.has('GROUND')) {
-    return RADAR_EMITTER_RE.test(ent.name);
-  }
-
-  return true;
+function isBullseyeEntity(ent: RawEntityState): boolean {
+  if (ent.isBullseyeCache !== undefined) return ent.isBullseyeCache;
+  const result = ent.type.toUpperCase().includes('BULLSEYE');
+  ent.isBullseyeCache = result;
+  return result;
 }
 
 function mapDomainAndRole(rawType: string, rawName: string): { domain: TrackDomain; role: TrackRole } {
@@ -209,6 +260,10 @@ function hasTrailingUnescapedBackslash(line: string): boolean {
 }
 
 function splitAcmiFields(line: string): string[] {
+  // Fast path: almost no lines contain escapes, and the char-by-char
+  // builder below allocates a cons-string per character on millions of
+  // lines. split(',') is equivalent when there is no backslash.
+  if (!line.includes('\\')) return line.split(',');
   const fields: string[] = [];
   let current = '';
   let escaped = false;
@@ -231,14 +286,25 @@ function splitAcmiFields(line: string): string[] {
 }
 
 function resolveDisplayCallsign(ent: RawEntityState): string {
-  if (ent.callsign && ent.callsign !== ent.id) return ent.callsign;
-  if (
+  if (ent.callsignCache !== undefined) return ent.callsignCache;
+  let resolved: string;
+  if (ent.callsign && ent.callsign !== ent.id) {
+    resolved = ent.callsign;
+  } else if (
     ent.pilot &&
     !/^(USA|RUSSIA|CJTF|Insurgents|Combined)\s+(air|gnd|sea)\s+\d+/i.test(ent.pilot.trim())
   ) {
-    return ent.pilot.trim();
+    resolved = ent.pilot.trim();
+  } else {
+    resolved = ent.name !== 'Unknown' ? ent.name : ent.id;
   }
-  return ent.name !== 'Unknown' ? ent.name : ent.id;
+  ent.callsignCache = resolved;
+  return resolved;
+}
+
+function entityDomainRole(ent: RawEntityState): { domain: TrackDomain; role: TrackRole } {
+  if (!ent.domainRoleCache) ent.domainRoleCache = mapDomainAndRole(ent.type, ent.name);
+  return ent.domainRoleCache;
 }
 
 function applyEntityAttributes(
@@ -336,9 +402,16 @@ function applyEntityAttributes(
       }
     } else if (key === 'Name' && val) {
       ent.name = val;
+      ent.includedCache = undefined;
+      ent.domainRoleCache = undefined;
+      ent.callsignCache = undefined;
     } else if (key === 'Type' && val) {
       ent.type = val;
       ent.hasType = true;
+      ent.includedCache = undefined;
+      ent.excludedLockedCache = undefined;
+      ent.isBullseyeCache = undefined;
+      ent.domainRoleCache = undefined;
     } else if (key === 'Color') {
       const mapped = mapAcmiColor(val);
       if (mapped !== null) {
@@ -355,120 +428,193 @@ function applyEntityAttributes(
       }
     } else if (key === 'CallSign' && val.trim()) {
       ent.callsign = val.trim();
+      ent.callsignCache = undefined;
     } else if (key === 'Pilot' && val.trim()) {
       ent.pilot = val.trim();
+      ent.callsignCache = undefined;
     }
   }
 }
 
 export interface ParseAcmiOptions {
-  /** Called with a 0..1 fraction as lines are consumed (throttled by caller if needed). */
+  /** Called with a 0..1 fraction as input is consumed. */
   onProgress?: (fraction: number) => void;
 }
 
-export function parseAcmiText(
-  content: string,
-  fileName = 'Imported Sortie',
-  options: ParseAcmiOptions = {}
-): AcmiMission {
-  const rawLines = content.split(/\r?\n/);
+/** Upper bound for one ACMI line; protects the tab from a broken/hostile feed or file. */
+export const MAX_ACMI_LINE_CHARS = 1_000_000;
 
-  let refLon = 0;
-  let refLat = 0;
-  let refTime = new Date().toISOString();
-  let title = fileName.replace(/\.(txt\.)?acmi$/i, '').replace(/\.zip$/i, '');
+/** Playback frames between full state snapshots (see AcmiFrame). */
+export const ACMI_KEYFRAME_INTERVAL = 120;
 
-  const entities = new Map<string, RawEntityState>();
-  const frames: AcmiFrame[] = [];
-  let currentTimeSec = 0;
-  let lastSnapshotTime = -999;
-  let detectedBullseye: { lat: number; lon: number; isBlue: boolean } | null = null;
+function buildStoredTrack(ent: RawEntityState, prevMeta: AcmiTrackMeta | undefined): AcmiStoredTrack {
+  const { domain, role } = entityDomainRole(ent);
+  const callsign = resolveDisplayCallsign(ent);
+  const type = ent.name || 'Unknown';
+  const radarActive = domain === 'AIR' || role === 'EWR' || role === 'SAM';
+  let meta = prevMeta;
+  if (
+    !meta ||
+    meta.callsign !== callsign ||
+    meta.pilot !== ent.pilot ||
+    meta.type !== type ||
+    meta.coalition !== ent.coalition ||
+    meta.domain !== domain ||
+    meta.role !== role ||
+    meta.radarActive !== radarActive
+  ) {
+    meta = {
+      id: ent.id,
+      callsign,
+      pilot: ent.pilot,
+      type,
+      coalition: ent.coalition,
+      domain,
+      role,
+      radarActive,
+    };
+  }
+  return {
+    meta,
+    lat: ent.lat,
+    lon: ent.lon,
+    altitudeFt: Math.max(0, Math.round(ent.altMeters * 3.28084)),
+    speedKt: Math.round(ent.speedKt),
+    headingDeg: Math.round(ent.headingDeg) % 360,
+    verticalFpm: Math.round(ent.verticalFpm),
+  };
+}
 
-  let minLat = 90;
-  let maxLat = -90;
-  let minLon = 180;
-  let maxLon = -180;
+/**
+ * Incremental ACMI recording parser. Feed decoded text in chunks (from a
+ * decompression stream, say) and call finish() at end of input. Unlike
+ * the previous whole-text parser, this never materialises the full
+ * recording text, a split-lines array, a full track map per frame, or a
+ * copied history array per track update — on a four-hour Hoggit GAW
+ * recording those cost ~1.1 GB peak RSS and ~350 MB retained heap. The
+ * retained mission is delta frames with shared track metadata (see
+ * AcmiFrame); use materializeAcmiFrame() to get RadarTracks for display.
+ */
+export class AcmiRecordingParser {
+  private refLon = 0;
+  private refLat = 0;
+  private refTime = new Date().toISOString();
+  private title: string;
+  private readonly entities = new Map<string, RawEntityState>();
+  private readonly frames: AcmiFrame[] = [];
+  private currentTimeSec = 0;
+  private lastSnapshotTime = -999;
+  private detectedBullseye: { lat: number; lon: number; isBlue: boolean } | null = null;
+  private minLat = 90;
+  private maxLat = -90;
+  private minLon = 180;
+  private maxLon = -180;
+  /** Included tracks as of the last committed frame. */
+  private readonly currentState = new Map<string, AcmiStoredTrack>();
+  private readonly dirtyIds = new Set<string>();
+  private continuation = '';
+  private lineBuffer = '';
 
-  // Copy-on-write frames: each frame's map starts as a shallow copy of the
-  // previous frame's, and only entities that changed since the last commit
-  // get a fresh track object. Unchanged tracks are shared between frames
-  // instead of being re-created (with a copied history) every second.
-  let lastCommittedTracks = new Map<string, RadarTrack>();
-  const dirtyIds = new Set<string>();
+  constructor(fileName = 'Imported Sortie') {
+    this.title = fileName.replace(/\.(txt\.)?acmi$/i, '').replace(/\.zip$/i, '');
+  }
 
-  const commitFrame = (timeSec: number) => {
-    if (dirtyIds.size === 0 && frames.length > 0) return;
-    const map = new Map(lastCommittedTracks);
-    for (const id of dirtyIds) {
-      const ent = entities.get(id);
+  feed(chunk: string): void {
+    if (!chunk) return;
+    const text = this.lineBuffer ? this.lineBuffer + chunk : chunk;
+    let start = 0;
+    for (;;) {
+      const nl = text.indexOf('\n', start);
+      if (nl === -1) break;
+      let line = text.slice(start, nl);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      this.processRawLine(line);
+      start = nl + 1;
+    }
+    this.lineBuffer = start === 0 ? text : text.slice(start);
+    if (this.lineBuffer.length > MAX_ACMI_LINE_CHARS) {
+      this.lineBuffer = '';
+      throw new Error('ACMI recording contains an oversized line.');
+    }
+  }
+
+  finish(): AcmiMission {
+    if (this.lineBuffer) {
+      const rest = this.lineBuffer;
+      this.lineBuffer = '';
+      this.processRawLine(rest.endsWith('\r') ? rest.slice(0, -1) : rest);
+    }
+    this.commitFrame(this.currentTimeSec);
+
+    const validBounds = this.minLat <= this.maxLat && this.minLon <= this.maxLon;
+    const centerLat = validBounds ? (this.minLat + this.maxLat) / 2 : 42.2;
+    const centerLon = validBounds ? (this.minLon + this.maxLon) / 2 : 41.8;
+
+    return {
+      title: this.title,
+      referenceTimeIso: this.refTime,
+      durationSec: Math.max(10, this.currentTimeSec),
+      frames: this.frames,
+      centerLat,
+      centerLon,
+      bullseyeLat: this.detectedBullseye ? this.detectedBullseye.lat : centerLat,
+      bullseyeLon: this.detectedBullseye ? this.detectedBullseye.lon : centerLon,
+    };
+  }
+
+  private commitFrame(timeSec: number): void {
+    if (this.dirtyIds.size === 0 && this.frames.length > 0) return;
+    const changes = new Map<string, AcmiStoredTrack | null>();
+    for (const id of this.dirtyIds) {
+      const ent = this.entities.get(id);
       if (!ent || !shouldIncludeAcmiEntity(ent)) {
-        map.delete(id);
+        if (this.currentState.delete(id)) changes.set(id, null);
         continue;
       }
-      const { domain, role } = mapDomainAndRole(ent.type, ent.name);
-      const prevTrack = lastCommittedTracks.get(id);
-      const history = prevTrack ? [...prevTrack.history.slice(-59)] : [];
-      history.push({
-        lat: ent.lat,
-        lon: ent.lon,
-        altFt: Math.round(ent.altMeters * 3.28084),
-        t: timeSec,
-      });
-      map.set(id, {
-        id,
-        callsign: resolveDisplayCallsign(ent),
-        pilot: ent.pilot,
-        type: ent.name || 'Unknown',
-        coalition: ent.coalition,
-        domain,
-        role,
-        lat: ent.lat,
-        lon: ent.lon,
-        altitudeFt: Math.max(0, Math.round(ent.altMeters * 3.28084)),
-        speedKt: Math.round(ent.speedKt),
-        headingDeg: Math.round(ent.headingDeg) % 360,
-        verticalFpm: Math.round(ent.verticalFpm),
-        radarActive: domain === 'AIR' || role === 'EWR' || role === 'SAM',
-        history,
-      });
+      const stored = buildStoredTrack(ent, this.currentState.get(id)?.meta);
+      this.currentState.set(id, stored);
+      changes.set(id, stored);
     }
-    dirtyIds.clear();
-    lastCommittedTracks = map;
-    if (map.size > 0 || frames.length > 0) {
-      frames.push({ timeSec, tracks: map });
+    this.dirtyIds.clear();
+    if (this.currentState.size > 0 || this.frames.length > 0) {
+      const frame: AcmiFrame = { timeSec, changes };
+      if (this.frames.length % ACMI_KEYFRAME_INTERVAL === 0) {
+        frame.snapshot = new Map(this.currentState);
+      }
+      this.frames.push(frame);
     }
-  };
+  }
 
-  let continuation = '';
-  for (let lineIdx = 0; lineIdx < rawLines.length; lineIdx++) {
-    if (options.onProgress && lineIdx % 5000 === 0) {
-      options.onProgress(rawLines.length === 0 ? 1 : lineIdx / rawLines.length);
+  private processRawLine(rawLine: string): void {
+    const merged = this.continuation ? `${this.continuation} ${rawLine}` : rawLine;
+    if (merged.length > MAX_ACMI_LINE_CHARS) {
+      this.continuation = '';
+      throw new Error('ACMI recording contains an oversized line.');
     }
-    const merged = continuation ? `${continuation} ${rawLines[lineIdx]}` : rawLines[lineIdx];
     if (hasTrailingUnescapedBackslash(merged)) {
-      continuation = merged.slice(0, -1);
-      continue;
+      this.continuation = merged.slice(0, -1);
+      return;
     }
-    continuation = '';
+    this.continuation = '';
 
     const line = merged.trim();
-    if (!line) continue;
-    if (line.startsWith('FileType=') || line.startsWith('FileVersion=')) continue;
+    if (!line) return;
+    if (line.startsWith('FileType=') || line.startsWith('FileVersion=')) return;
 
     if (line.startsWith('#')) {
       const parsedTime = parseFloat(line.slice(1));
       if (!Number.isNaN(parsedTime)) {
-        if (currentTimeSec - lastSnapshotTime >= 1 || frames.length === 0) {
-          commitFrame(currentTimeSec);
-          lastSnapshotTime = currentTimeSec;
+        if (this.currentTimeSec - this.lastSnapshotTime >= 1 || this.frames.length === 0) {
+          this.commitFrame(this.currentTimeSec);
+          this.lastSnapshotTime = this.currentTimeSec;
         }
-        currentTimeSec = parsedTime;
+        this.currentTimeSec = parsedTime;
       }
-      continue;
+      return;
     }
 
     const parts = splitAcmiFields(line);
-    if (parts.length === 0) continue;
+    if (parts.length === 0) return;
     const objId = parts[0].trim();
 
     // Global metadata record (0,...)
@@ -478,64 +624,173 @@ export function parseAcmiText(
         if (eq === -1) continue;
         const key = parts[i].slice(0, eq).trim();
         const val = parts[i].slice(eq + 1);
-        if (key === 'ReferenceLongitude') refLon = parseFloat(val) || 0;
-        else if (key === 'ReferenceLatitude') refLat = parseFloat(val) || 0;
-        else if (key === 'ReferenceTime') refTime = val;
-        else if (key === 'Title' && val) title = val;
+        if (key === 'ReferenceLongitude') this.refLon = parseFloat(val) || 0;
+        else if (key === 'ReferenceLatitude') this.refLat = parseFloat(val) || 0;
+        else if (key === 'ReferenceTime') this.refTime = val;
+        else if (key === 'Title' && val) this.title = val;
       }
-      continue;
+      return;
     }
 
     // Removal (-id)
     if (objId.startsWith('-')) {
       const deadId = objId.slice(1);
-      entities.delete(deadId);
-      dirtyIds.add(deadId);
-      continue;
+      this.entities.delete(deadId);
+      if (this.currentState.has(deadId)) this.dirtyIds.add(deadId);
+      return;
     }
 
-    if (!/^[0-9a-fA-F]+$/.test(objId)) continue;
+    if (!/^[0-9a-fA-F]+$/.test(objId)) return;
 
-    let ent = entities.get(objId);
+    let ent = this.entities.get(objId);
     if (!ent) {
-      ent = newRawEntity(objId, refLon, refLat);
-      entities.set(objId, ent);
+      ent = newRawEntity(objId, this.refLon, this.refLat);
+      this.entities.set(objId, ent);
     }
 
-    applyEntityAttributes(ent, parts, refLon, refLat, currentTimeSec);
-    dirtyIds.add(objId);
+    if (isExcludedLocked(ent)) {
+      // Chaff/weapon/projectile churn: only a Type= change can make this
+      // entity relevant again, everything else can be skipped.
+      let hasTypeChange = false;
+      for (let i = 1; i < parts.length; i++) {
+        if (parts[i].startsWith('Type=')) {
+          hasTypeChange = true;
+          break;
+        }
+      }
+      if (!hasTypeChange) return;
+    }
 
-    if (ent.type.toUpperCase().includes('BULLSEYE') && ent.hasPosition) {
-      if (!detectedBullseye || (!detectedBullseye.isBlue && ent.coalition === 'BLUE')) {
-        detectedBullseye = { lat: ent.lat, lon: ent.lon, isBlue: ent.coalition === 'BLUE' };
+    applyEntityAttributes(ent, parts, this.refLon, this.refLat, this.currentTimeSec);
+
+    if (isBullseyeEntity(ent) && ent.hasPosition) {
+      if (!this.detectedBullseye || (!this.detectedBullseye.isBlue && ent.coalition === 'BLUE')) {
+        this.detectedBullseye = { lat: ent.lat, lon: ent.lon, isBlue: ent.coalition === 'BLUE' };
       }
     }
 
-    if (shouldIncludeAcmiEntity(ent) && ent.lat !== 0 && ent.lon !== 0) {
-      minLat = Math.min(minLat, ent.lat);
-      maxLat = Math.max(maxLat, ent.lat);
-      minLon = Math.min(minLon, ent.lon);
-      maxLon = Math.max(maxLon, ent.lon);
+    const included = shouldIncludeAcmiEntity(ent);
+    if (included || this.currentState.has(objId)) this.dirtyIds.add(objId);
+
+    if (included && ent.lat !== 0 && ent.lon !== 0) {
+      this.minLat = Math.min(this.minLat, ent.lat);
+      this.maxLat = Math.max(this.maxLat, ent.lat);
+      this.minLon = Math.min(this.minLon, ent.lon);
+      this.maxLon = Math.max(this.maxLon, ent.lon);
+    }
+  }
+}
+
+export function parseAcmiText(
+  content: string,
+  fileName = 'Imported Sortie',
+  options: ParseAcmiOptions = {}
+): AcmiMission {
+  const parser = new AcmiRecordingParser(fileName);
+  // Feed in slices so progress reporting keeps working and the parser
+  // never builds a split-lines array over the whole recording.
+  const CHUNK_CHARS = 64 * 1024;
+  for (let offset = 0; offset < content.length; offset += CHUNK_CHARS) {
+    parser.feed(content.slice(offset, offset + CHUNK_CHARS));
+    options.onProgress?.(Math.min(1, (offset + CHUNK_CHARS) / content.length));
+  }
+  const mission = parser.finish();
+  options.onProgress?.(1);
+  return mission;
+}
+
+/** Index of the latest frame at or before timeSec (clamped to frame 0). */
+export function findAcmiFrameIndex(mission: AcmiMission, timeSec: number): number {
+  const frames = mission.frames;
+  if (frames.length === 0) return -1;
+  let lo = 0;
+  let hi = frames.length - 1;
+  let chosen = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].timeSec <= timeSec) {
+      chosen = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return chosen;
+}
+
+const HISTORY_POINTS = 60;
+/**
+ * How far back materialisation scans for trail points. Active tracks
+ * change about once a second, so 25 points are found within ~25 frames;
+ * the bound just stops static tracks (one change in four hours) from
+ * forcing a scan of the whole recording on every playback tick. Their
+ * trail is a single point either way.
+ */
+const HISTORY_SCAN_FRAMES = 300;
+
+/**
+ * Materialise the RadarTracks for one playback frame from the stored
+ * delta frames, rebuilding each track's trail history from its recent
+ * stored updates. Cost is bounded by the keyframe interval plus the
+ * history scan, independent of recording length.
+ */
+export function materializeAcmiFrame(
+  mission: AcmiMission,
+  frameIndex: number
+): Map<string, RadarTrack> {
+  const frames = mission.frames;
+  const result = new Map<string, RadarTrack>();
+  if (frames.length === 0 || frameIndex < 0) return result;
+  const index = Math.min(frameIndex, frames.length - 1);
+
+  let keyIndex = index;
+  while (keyIndex > 0 && !frames[keyIndex].snapshot) keyIndex--;
+  const state = new Map<string, AcmiStoredTrack>(frames[keyIndex].snapshot);
+  for (let i = frames[keyIndex].snapshot ? keyIndex + 1 : keyIndex; i <= index; i++) {
+    for (const [id, change] of frames[i].changes) {
+      if (change === null) state.delete(id);
+      else state.set(id, change);
     }
   }
 
-  commitFrame(currentTimeSec);
-  options.onProgress?.(1);
-
-  const validBounds = minLat <= maxLat && minLon <= maxLon;
-  const centerLat = validBounds ? (minLat + maxLat) / 2 : 42.2;
-  const centerLon = validBounds ? (minLon + maxLon) / 2 : 41.8;
-
-  return {
-    title,
-    referenceTimeIso: refTime,
-    durationSec: Math.max(10, currentTimeSec),
-    frames,
-    centerLat,
-    centerLon,
-    bullseyeLat: detectedBullseye ? detectedBullseye.lat : centerLat,
-    bullseyeLon: detectedBullseye ? detectedBullseye.lon : centerLon,
-  };
+  for (const [id, stored] of state) {
+    const history: { lat: number; lon: number; altFt: number; t: number }[] = [];
+    for (
+      let i = index;
+      i >= 0 && history.length < HISTORY_POINTS && index - i < HISTORY_SCAN_FRAMES;
+      i--
+    ) {
+      const change = frames[i].changes.get(id);
+      if (change === undefined) continue;
+      if (change === null) break; // removed before this point; older points are a previous life
+      history.push({
+        lat: change.lat,
+        lon: change.lon,
+        altFt: change.altitudeFt,
+        t: frames[i].timeSec,
+      });
+    }
+    history.reverse();
+    const { meta } = stored;
+    result.set(id, {
+      id: meta.id,
+      callsign: meta.callsign,
+      pilot: meta.pilot,
+      type: meta.type,
+      coalition: meta.coalition,
+      domain: meta.domain,
+      role: meta.role,
+      lat: stored.lat,
+      lon: stored.lon,
+      altitudeFt: stored.altitudeFt,
+      speedKt: stored.speedKt,
+      headingDeg: stored.headingDeg,
+      verticalFpm: stored.verticalFpm,
+      radarActive: meta.radarActive,
+      history,
+    });
+  }
+  return result;
 }
 
 export function generateSampleAcmiText(): string {
@@ -587,9 +842,6 @@ export function buildTacviewHandshake(clientName = 'Linesman-GCI', password = ''
   const pwdLine = password ? password : '';
   return `XtraLib.Stream.0\nTacview.RealTimeTelemetry.0\n${clientName}\n${pwdLine}\0`;
 }
-
-/** Upper bound for one ACMI line; protects the tab from a broken/hostile feed. */
-export const MAX_ACMI_LINE_CHARS = 1_000_000;
 
 export class StreamingAcmiSession {
   private refLon = 0;
@@ -719,7 +971,7 @@ export class StreamingAcmiSession {
     const tracks: RadarTrack[] = [];
     this.entities.forEach((ent, id) => {
       if (!shouldIncludeAcmiEntity(ent)) return;
-      const { domain, role } = mapDomainAndRole(ent.type, ent.name);
+      const { domain, role } = entityDomainRole(ent);
       const altFt = Math.max(0, Math.round(ent.altMeters * 3.28084));
       let hist = this.historyMap.get(id) ?? [];
       if (recordHist) {

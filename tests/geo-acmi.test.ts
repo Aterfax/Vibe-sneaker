@@ -4,6 +4,7 @@ import {
   MAX_ACMI_LINE_CHARS,
   StreamingAcmiSession,
   generateSampleAcmiText,
+  materializeAcmiFrame,
   parseAcmiText,
 } from '../src/utils/acmiParser.ts';
 import { bearingDeg, computeBraa, distanceNm, isPointInWatchZone } from '../src/utils/geo.ts';
@@ -75,8 +76,7 @@ describe('ACMI parsing', () => {
     const mission = parseAcmiText(generateSampleAcmiText(), 'sample');
     assert.equal(mission.frames.length, 61);
     assert.equal(mission.durationSec, 120);
-    const last = mission.frames[mission.frames.length - 1];
-    assert.equal(last?.tracks.size, 6);
+    assert.equal(materializeAcmiFrame(mission, mission.frames.length - 1).size, 6);
   });
 
   test('streaming session tolerates chunks split mid-line', () => {

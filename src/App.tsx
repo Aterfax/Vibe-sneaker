@@ -41,7 +41,7 @@ import {
   WatchZone,
   WatchZoneShape,
 } from './types/gci';
-import { StreamingAcmiSession } from './utils/acmiParser';
+import { StreamingAcmiSession, findAcmiFrameIndex, materializeAcmiFrame } from './utils/acmiParser';
 import { formatAcmiZulu, formatLocalTime, formatUtcZulu, nowUtcZulu } from './utils/clock';
 import {
   applyWatchedIds,
@@ -1383,7 +1383,7 @@ export default function App() {
     setBraaPins([]);
     setIsPlaying(true);
     if (mission.frames.length > 0) {
-      const initialTracks = Array.from(mission.frames[0].tracks.values());
+      const initialTracks = Array.from(materializeAcmiFrame(mission, 0).values());
       setTracks(initialTracks);
       selectSingleTrack(initialTracks[0]?.id ?? null);
     }
@@ -1408,20 +1408,8 @@ export default function App() {
   // Update ACMI tracks when acmiTimeSec changes
   const applyAcmiFrameAtTime = useCallback((timeSec: number, mission: AcmiMission) => {
     if (mission.frames.length === 0) return;
-    // Binary search for the latest frame at or before timeSec.
-    let lo = 0;
-    let hi = mission.frames.length - 1;
-    let chosen = mission.frames[0];
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (mission.frames[mid].timeSec <= timeSec) {
-        chosen = mission.frames[mid];
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    const frameTracks = Array.from(chosen.tracks.values());
+    const frameIndex = findAcmiFrameIndex(mission, timeSec);
+    const frameTracks = Array.from(materializeAcmiFrame(mission, frameIndex).values());
     setTracks(frameTracks);
     const { nextWatchZones, newEvents } = evaluateWatchZones(
       frameTracks,

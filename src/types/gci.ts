@@ -231,9 +231,47 @@ export interface TheaterData {
   initialWatchZones: WatchZone[];
 }
 
+/**
+ * Static per-track metadata shared by every stored update of a track.
+ * A new meta object is only created when one of these fields changes, so
+ * a four-hour recording keeps a few hundred of these, not one per update.
+ */
+export interface AcmiTrackMeta {
+  id: string;
+  callsign: string;
+  pilot?: string;
+  type: string;
+  coalition: Coalition;
+  domain: TrackDomain;
+  role: TrackRole;
+  radarActive: boolean;
+}
+
+/** One stored track update: shared metadata plus the dynamic state. */
+export interface AcmiStoredTrack {
+  meta: AcmiTrackMeta;
+  lat: number;
+  lon: number;
+  altitudeFt: number;
+  speedKt: number;
+  headingDeg: number;
+  verticalFpm: number;
+}
+
+/**
+ * One playback frame, stored as a delta against the previous frame:
+ * `changes` holds only tracks that were created/updated at this frame
+ * (or `null` for removals). Every KEYFRAME_INTERVAL-th frame also carries
+ * a full `snapshot` of the state after that frame, so materialising any
+ * frame only replays a bounded number of deltas. Storing a full track
+ * map (and a copied history array) per frame cost hundreds of MB on a
+ * full-length server recording; deltas plus on-demand materialisation
+ * (see materializeAcmiFrame) keep the retained mission compact.
+ */
 export interface AcmiFrame {
   timeSec: number;
-  tracks: Map<string, RadarTrack>;
+  changes: Map<string, AcmiStoredTrack | null>;
+  snapshot?: Map<string, AcmiStoredTrack>;
 }
 
 export interface AcmiMission {

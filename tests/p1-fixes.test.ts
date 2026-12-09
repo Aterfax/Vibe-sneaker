@@ -4,6 +4,7 @@ import { deflateRawSync } from 'node:zlib';
 import {
   StreamingAcmiSession,
   generateSampleAcmiText,
+  materializeAcmiFrame,
   parseAcmiText,
 } from '../src/utils/acmiParser.ts';
 import {
@@ -148,8 +149,7 @@ describe('ACMI derived speed / vertical rate / heading', () => {
       );
     }
     const mission = parseAcmiText(lines.join('\n'), 'fast');
-    const last = mission.frames[mission.frames.length - 1];
-    const track = last?.tracks.get('101');
+    const track = materializeAcmiFrame(mission, mission.frames.length - 1).get('101');
     assert.ok(track);
     assert.ok(track.speedKt > 1400, `speed ${track.speedKt}`);
     assert.ok(track.verticalFpm > 15000, `vertical ${track.verticalFpm}`);
@@ -182,7 +182,7 @@ describe('ACMI derived speed / vertical rate / heading', () => {
 });
 
 describe('ACMI import: frames, progress, zip', () => {
-  test('unchanged tracks are shared between frames (copy-on-write)', () => {
+  test('frames are deltas: unchanged tracks are not re-stored', () => {
     const text = [
       '0,ReferenceLatitude=42',
       '0,ReferenceLongitude=41',
@@ -200,12 +200,20 @@ describe('ACMI import: frames, progress, zip', () => {
     ].join('\n');
     const mission = parseAcmiText(text, 'cow');
     assert.ok(mission.frames.length >= 3);
-    const b0 = mission.frames[0].tracks.get('102');
-    const b2 = mission.frames[2].tracks.get('102');
+    // 102 never changes after frame 0, so no later frame re-stores it.
+    assert.equal(mission.frames[0].changes.has('102'), true);
+    for (let i = 1; i < mission.frames.length; i++) {
+      assert.equal(mission.frames[i].changes.has('102'), false, `frame ${i} re-stored 102`);
+    }
+    // Keyframe snapshot shares the stored object, not a copy.
+    assert.equal(mission.frames[0].snapshot?.get('102'), mission.frames[0].changes.get('102'));
+    const b0 = materializeAcmiFrame(mission, 0).get('102');
+    const b2 = materializeAcmiFrame(mission, 2).get('102');
     assert.ok(b0 && b2);
-    assert.equal(b0, b2); // same object, not a copy
-    assert.notEqual(mission.frames[0].tracks.get('101'), mission.frames[2].tracks.get('101'));
-    assert.equal(mission.frames[2].tracks.has('103'), false); // removal honoured
+    assert.equal(b0.lat, b2.lat);
+    assert.equal(b0.callsign, 'B');
+    assert.notEqual(mission.frames[0].changes.get('101'), mission.frames[2].changes.get('101'));
+    assert.equal(materializeAcmiFrame(mission, 2).has('103'), false); // removal honoured
   });
 
   test('removing every track records a clearing frame, no resurrection', () => {
@@ -222,11 +230,11 @@ describe('ACMI import: frames, progress, zip', () => {
       '102,T=0.51|0.5|7620',
     ].join('\n');
     const mission = parseAcmiText(text, 'clearing');
-    const sizes = mission.frames.map((f) => f.tracks.size);
+    const sizes = mission.frames.map((_, i) => materializeAcmiFrame(mission, i).size);
     assert.ok(sizes.includes(0), `frame sizes ${sizes}`);
-    const last = mission.frames[mission.frames.length - 1];
-    assert.equal(last.tracks.has('101'), false);
-    assert.equal(last.tracks.has('102'), true);
+    const last = materializeAcmiFrame(mission, mission.frames.length - 1);
+    assert.equal(last.has('101'), false);
+    assert.equal(last.has('102'), true);
   });
 
   test('progress callback is monotonic and completes at 1', () => {
