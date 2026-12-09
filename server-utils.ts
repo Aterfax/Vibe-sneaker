@@ -316,6 +316,117 @@ export function getClientIp(
   return remoteAddress || 'unknown';
 }
 
+/**
+ * Trusted-proxy peer allowlist (`TRUSTED_PROXY_IPS`): comma-separated IPs
+ * and CIDRs (IPv4 and IPv6) naming the reverse proxies allowed to supply
+ * forwarded client-IP headers.
+ *
+ * Semantics, chosen to fail closed and avoid ambiguous combinations:
+ * - Unset/empty: no allowlist; the legacy `TRUST_PROXY` boolean alone
+ *   decides (back-compatible).
+ * - Set: the allowlist supersedes the boolean. Forwarded headers are
+ *   honoured only when the socket peer address is in the list, whether or
+ *   not `TRUST_PROXY` is also set. Setting the list is itself the explicit
+ *   declaration of which proxies are trusted, so requiring the boolean as
+ *   well would only add a way to configure a list that silently does
+ *   nothing.
+ * - Invalid entries are ignored and reported via `invalidEntries` so the
+ *   caller can warn at startup. If the list is set but contains no valid
+ *   entries, nobody is trusted: headers are never honoured, even with
+ *   `TRUST_PROXY=true`. A typo must not widen trust to every peer.
+ */
+export interface TrustedProxyAllowlist {
+  /** True when TRUSTED_PROXY_IPS was set to a non-empty value. */
+  configured: boolean;
+  validEntries: number;
+  invalidEntries: string[];
+  /** True when `peerAddress` (the socket peer) may supply forwarded headers. */
+  isTrusted(peerAddress: string | undefined): boolean;
+}
+
+/** Normalise an IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) to IPv4. */
+function unmapIpv4(address: string): string {
+  const lower = address.toLowerCase();
+  if (lower.startsWith('::ffff:')) {
+    const rest = address.slice('::ffff:'.length);
+    if (net.isIPv4(rest)) return rest;
+  }
+  return address;
+}
+
+export function parseTrustedProxyIps(raw: string | undefined): TrustedProxyAllowlist {
+  const entries = (raw ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const blockList = new net.BlockList();
+  const invalidEntries: string[] = [];
+  let validEntries = 0;
+
+  for (const entry of entries) {
+    const slash = entry.lastIndexOf('/');
+    const addressPart = slash === -1 ? entry : entry.slice(0, slash);
+    const prefixPart = slash === -1 ? undefined : entry.slice(slash + 1);
+    // Strip an IPv6 zone id (fe80::1%eth0); BlockList does not accept one
+    // and the zone is meaningless for a peer allowlist.
+    const bare = addressPart.split('%')[0];
+    const address = unmapIpv4(bare);
+    const family = net.isIP(address);
+    let prefix: number | undefined;
+    if (prefixPart !== undefined) {
+      if (!/^\d+$/.test(prefixPart)) {
+        invalidEntries.push(entry);
+        continue;
+      }
+      prefix = Number(prefixPart);
+      // A mapped-IPv4 CIDR such as ::ffff:10.0.0.0/104 is the IPv4 /8.
+      if (address !== bare && prefix >= 96) prefix -= 96;
+    }
+    if (family === 0) {
+      invalidEntries.push(entry);
+      continue;
+    }
+    try {
+      if (prefix === undefined) {
+        blockList.addAddress(address, family === 4 ? 'ipv4' : 'ipv6');
+      } else {
+        blockList.addSubnet(address, prefix, family === 4 ? 'ipv4' : 'ipv6');
+      }
+      validEntries++;
+    } catch {
+      // Out-of-range prefix etc.: ignore the entry, never crash startup.
+      invalidEntries.push(entry);
+    }
+  }
+
+  return {
+    configured: entries.length > 0,
+    validEntries,
+    invalidEntries,
+    isTrusted(peerAddress: string | undefined): boolean {
+      if (!peerAddress) return false;
+      const peer = unmapIpv4(peerAddress.split('%')[0]);
+      const family = net.isIP(peer);
+      if (family === 0) return false;
+      return blockList.check(peer, family === 4 ? 'ipv4' : 'ipv6');
+    },
+  };
+}
+
+/**
+ * Whether forwarded headers from this socket peer may be honoured. A
+ * configured allowlist supersedes the `TRUST_PROXY` boolean (see
+ * parseTrustedProxyIps); without one, the boolean decides as before.
+ */
+export function trustForwardedHeaders(
+  peerAddress: string | undefined,
+  trustProxy: boolean,
+  trustedProxies?: TrustedProxyAllowlist
+): boolean {
+  if (trustedProxies?.configured) return trustedProxies.isTrusted(peerAddress);
+  return trustProxy;
+}
+
 
 /**
  * Server-enforced ground-unit visibility.

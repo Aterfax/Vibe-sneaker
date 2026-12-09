@@ -20,7 +20,9 @@ podman run -d --name linesman-gci --restart=unless-stopped \
 - `TRUST_PROXY=true` only when a trusted proxy sits in front and
   sets `X-Forwarded-For`; add `CLIENT_IP_HEADER=<header>` if that
   proxy overwrites a single-value client-IP header. Omit both for
-  direct exposure.
+  direct exposure. Optionally set `TRUSTED_PROXY_IPS=<ips/cidrs>` to
+  honour forwarded headers only from listed proxy peers (supersedes
+  `TRUST_PROXY` when set).
 - Custom roster: mount it read-only and point the app at it:
   `-v ./servers.local.json:/app/config/servers.local.json:ro`
   plus `-e TACVIEW_CONFIG_PATH=config/servers.local.json`.
