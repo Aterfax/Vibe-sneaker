@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Linesman GCI">
+  <title>Linesman GCI</title>
+  <style>
+    .sweep { transform-origin: 256px 256px; animation: sweep 6s linear infinite; }
+    @keyframes sweep { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .sweep, .blip { animation: none; } }
+    .blip { animation: blip 6s linear infinite; }
+    @keyframes blip {
+      0% { opacity: 1; }
+      12% { opacity: 0.85; }
+      55% { opacity: 0.55; }
+      92% { opacity: 0.38; }
+      100% { opacity: 0.35; }
+    }
+  </style>
+  <rect width="512" height="512" rx="96" fill="#081018"/>
+  <g fill="none" stroke="#22d3ee" stroke-width="12">
+    <circle cx="256" cy="256" r="200"/>
+    <circle cx="256" cy="256" r="132" opacity="0.55"/>
+    <circle cx="256" cy="256" r="64" opacity="0.35"/>
+  </g>
+  <g class="sweep">
+    <path d="M256 256 L456.0 256.0 A200 200 0 0 0 455.8 246.3 Z" fill="#22d3ee" opacity="0.300"/>
+    <path d="M256 256 L455.8 246.3 A200 200 0 0 0 455.1 236.6 Z" fill="#22d3ee" opacity="0.287"/>
+    <path d="M256 256 L455.1 236.6 A200 200 0 0 0 453.9 227.0 Z" fill="#22d3ee" opacity="0.274"/>
+    <path d="M256 256 L453.9 227.0 A200 200 0 0 0 452.3 217.5 Z" fill="#22d3ee" opacity="0.261"/>
+    <path d="M256 256 L452.3 217.5 A200 200 0 0 0 450.2 208.0 Z" fill="#22d3ee" opacity="0.248"/>
+    <path d="M256 256 L450.2 208.0 A200 200 0 0 0 447.6 198.6 Z" fill="#22d3ee" opacity="0.236"/>
+    <path d="M256 256 L447.6 198.6 A200 200 0 0 0 444.6 189.4 Z" fill="#22d3ee" opacity="0.224"/>
+    <path d="M256 256 L444.6 189.4 A200 200 0 0 0 441.1 180.4 Z" fill="#22d3ee" opacity="0.212"/>
+    <path d="M256 256 L441.1 180.4 A200 200 0 0 0 437.3 171.5 Z" fill="#22d3ee" opacity="0.201"/>
+    <path d="M256 256 L437.3 171.5 A200 200 0 0 0 433.0 162.8 Z" fill="#22d3ee" opacity="0.189"/>
+    <path d="M256 256 L433.0 162.8 A200 200 0 0 0 428.2 154.3 Z" fill="#22d3ee" opacity="0.178"/>
+    <path d="M256 256 L428.2 154.3 A200 200 0 0 0 423.1 146.1 Z" fill="#22d3ee" opacity="0.167"/>
+    <path d="M256 256 L423.1 146.1 A200 200 0 0 0 417.6 138.1 Z" fill="#22d3ee" opacity="0.157"/>
+    <path d="M256 256 L417.6 138.1 A200 200 0 0 0 411.7 130.4 Z" fill="#22d3ee" opacity="0.146"/>
+    <path d="M256 256 L411.7 130.4 A200 200 0 0 0 405.4 123.0 Z" fill="#22d3ee" opacity="0.136"/>
+    <path d="M256 256 L405.4 123.0 A200 200 0 0 0 398.8 116.0 Z" fill="#22d3ee" opacity="0.127"/>
+    <path d="M256 256 L398.8 116.0 A200 200 0 0 0 391.8 109.2 Z" fill="#22d3ee" opacity="0.117"/>
+    <path d="M256 256 L391.8 109.2 A200 200 0 0 0 384.6 102.8 Z" fill="#22d3ee" opacity="0.108"/>
+    <path d="M256 256 L384.6 102.8 A200 200 0 0 0 377.0 96.7 Z" fill="#22d3ee" opacity="0.099"/>
+    <path d="M256 256 L377.0 96.7 A200 200 0 0 0 369.1 91.1 Z" fill="#22d3ee" opacity="0.090"/>
+    <path d="M256 256 L369.1 91.1 A200 200 0 0 0 361.0 85.8 Z" fill="#22d3ee" opacity="0.082"/>
+    <path d="M256 256 L361.0 85.8 A200 200 0 0 0 352.6 80.9 Z" fill="#22d3ee" opacity="0.074"/>
+    <path d="M256 256 L352.6 80.9 A200 200 0 0 0 344.0 76.4 Z" fill="#22d3ee" opacity="0.066"/>
+    <path d="M256 256 L344.0 76.4 A200 200 0 0 0 335.2 72.4 Z" fill="#22d3ee" opacity="0.059"/>
+    <path d="M256 256 L335.2 72.4 A200 200 0 0 0 326.2 68.7 Z" fill="#22d3ee" opacity="0.052"/>
+    <path d="M256 256 L326.2 68.7 A200 200 0 0 0 317.1 65.6 Z" fill="#22d3ee" opacity="0.045"/>
+    <path d="M256 256 L317.1 65.6 A200 200 0 0 0 307.8 62.8 Z" fill="#22d3ee" opacity="0.039"/>
+    <path d="M256 256 L307.8 62.8 A200 200 0 0 0 298.3 60.5 Z" fill="#22d3ee" opacity="0.033"/>
+    <path d="M256 256 L298.3 60.5 A200 200 0 0 0 288.8 58.7 Z" fill="#22d3ee" opacity="0.027"/>
+    <path d="M256 256 L288.8 58.7 A200 200 0 0 0 279.2 57.4 Z" fill="#22d3ee" opacity="0.022"/>
+    <path d="M256 256 L279.2 57.4 A200 200 0 0 0 269.6 56.5 Z" fill="#22d3ee" opacity="0.017"/>
+    <path d="M256 256 L269.6 56.5 A200 200 0 0 0 259.9 56.0 Z" fill="#22d3ee" opacity="0.013"/>
+    <path d="M256 256 L259.9 56.0 A200 200 0 0 0 250.2 56.1 Z" fill="#22d3ee" opacity="0.009"/>
+    <path d="M256 256 L250.2 56.1 A200 200 0 0 0 240.5 56.6 Z" fill="#22d3ee" opacity="0.006"/>
+    <path d="M256 256 L240.5 56.6 A200 200 0 0 0 230.9 57.6 Z" fill="#22d3ee" opacity="0.003"/>
+    <path d="M256 256 L230.9 57.6 A200 200 0 0 0 221.3 59.0 Z" fill="#22d3ee" opacity="0.001"/>
+    <path d="M256 256 L456 256" stroke="#22d3ee" stroke-width="14" stroke-linecap="round"/>
+  </g>
+  <g class="blip" style="animation-delay:-5.39s"><circle cx="356" cy="330" r="30" fill="#ef4444" opacity="0.22"/>
+  <circle cx="356" cy="330" r="15" fill="#ef4444"/></g>
+  <g class="blip" style="animation-delay:-2.37s"><circle cx="142" cy="168" r="26" fill="#22c55e" opacity="0.22"/>
+  <circle cx="142" cy="168" r="13" fill="#22c55e"/></g>
+  <circle cx="256" cy="256" r="20" fill="#f8fafc"/>
+</svg>

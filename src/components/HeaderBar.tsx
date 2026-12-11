@@ -38,8 +38,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       <button
         type="button"
         onClick={() => onSelectView('SCOPE')}
-        className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
+        className="flex items-center gap-2.5 text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
       >
+        <img src="/favicon.svg" alt="" aria-hidden="true" className="w-7 h-7 rounded-md shrink-0" />
         Linesman GCI
       </button>
 
