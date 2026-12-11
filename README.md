@@ -32,8 +32,8 @@ map explorer and an operator scratch pad, fed by:
 **Scope.** APP-6-style track symbols with velocity leaders and breadcrumb
 trails, bullseye azimuth radials and range rings, airbases with runway
 headings, Esri basemaps (dark gray, imagery, topo, light gray, streets,
-relief), a vector-radar layer, or a MapLibre GL 3D terrain layer
-(pitched camera, tracks at altitude with ground stalks), with adjustable opacity, three themes
+relief), a vector-radar layer, or a MapLibre GL 3D terrain layer,
+with adjustable opacity, three themes
 (Radar, Amber, Day), imperial/metric units and magnetic/true headings.
 Track icons and labels can be toggled independently, trail length is
 adjustable (0–60 points), and data-block density is selectable; label
@@ -46,6 +46,19 @@ as their theatre is not always known). Cursor and selected-track
 coordinates read out in DDM (default), DMS or MGRS (WGS84 UTM, including
 the Norway and Svalbard zone exceptions), with all three formats shown in
 the inspector.
+
+**3D terrain.** Selecting the MapLibre GL layer swaps the scope (and Map
+Explorer) to a pitched, rotatable 3D view over Esri imagery with real
+elevation from AWS terrain tiles. Track symbology is true-altitude: a
+ground dot sits at terrain elevation with a stalk up to the chevron at
+the track's actual MSL altitude, heading geographically true, and
+terrain occludes symbols behind ridges, so nap-of-the-earth and canyon
+masking read visually. Annotations, watch zones and threat rings render
+in 3D; labels are limited to air, selected and watched tracks to keep
+the view readable at GAW scale. Editing tools (BRAA pins, watch-zone
+and annotation editing, scope measurement) remain 2D-only, and the 3D
+layer needs internet access: imagery and elevation tiles are fetched
+by the browser directly from Esri and AWS, as with the 2D basemaps.
 
 **BRAA and calls.** Right-drag for an instant BRAA vector, or pin vectors
 between tracks: bearing (magnetic/true), range, altitude, aspect, closure,
@@ -174,6 +187,11 @@ Radar scope with BRAA vectoring, watch bubbles, tag/profile rings and the
 contact inspector (built-in Local Simulation, Caucasus):
 
 ![Linesman GCI radar scope showing friendly and hostile tracks, watch bubbles, a BRAA vector, three clocks and the contact inspector with tags](docs/screenshots/scope.jpg)
+
+3D terrain layer: pitched MapLibre GL view over Esri imagery with
+true-altitude track symbology on a live Georgia At War feed:
+
+![Linesman GCI 3D terrain layer showing pitched satellite imagery of the Caucasus coast, friendly and hostile tracks at altitude with ground stalks, bullseye rings and airbase labels](docs/screenshots/terrain-3d.jpg)
 
 Airspace Roster: filtering, multi-selection and bulk tagging:
 
