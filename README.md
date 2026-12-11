@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" alt="Linesman GCI logo: a radar scope with a rotating sweep and friendly and hostile contacts" width="160" />
+</p>
+
 # Linesman GCI — Tactical Radar & Airspace Scope
 
 Named for Linesman, the British air-defence radar system.
