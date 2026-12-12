@@ -215,6 +215,18 @@ export interface GeoPoint {
   lon: number;
 }
 
+/** Geographic bounding rectangle of a DCS map, decimal degrees. Each
+ * theatre declares one rectangle per extent region (currently one
+ * apiece); the fused All-theatres view carries one per source theatre,
+ * named for labelling. Ported from sneaker's map registry. */
+export interface MapExtent {
+  name?: string;
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
 export interface TheaterData {
   id: string;
   name: string;
@@ -228,6 +240,7 @@ export interface TheaterData {
     lat: number;
     lon: number;
   };
+  extents: MapExtent[];
   coastlines: GeoPoint[][];
   ridges: GeoPoint[][];
   airways: { label: string; points: GeoPoint[] }[];

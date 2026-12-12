@@ -13,6 +13,10 @@ export const SyriaTheater: TheaterData = {
     lat: 35.15,
     lon: 35.6,
   },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 31.965, maxLat: 37.470556, minLon: 29.485, maxLon: 41.923333 },
+  ],
   coastlines: [
     // Eastern Med Levant Coastline (Mersin -> Iskenderun -> Latakia -> Tartus -> Beirut -> Haifa)
     [

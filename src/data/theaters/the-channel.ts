@@ -9,6 +9,10 @@ export const TheChannelTheater: TheaterData = {
   defaultScaleNmPerScreen: 175,
   magneticVarDeg: 1,
   bullseye: { name: 'BULLSEYE', lat: 50.52, lon: 1.35 },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 49.716667, maxLat: 51.516111, minLon: -0.088056, maxLon: 3.421389 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

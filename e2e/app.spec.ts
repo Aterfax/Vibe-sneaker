@@ -708,11 +708,28 @@ test.describe('Linesman GCI end to end', () => {
     await theatreSelect.selectOption('all');
     await expect(page.getByText(/Airbases \(830 of 830\)/)).toBeVisible();
     await expect(
-      page.getByLabel(/Viewport width 16000 nautical miles/)
+      page.getByLabel(/Viewport width 16500 nautical miles/)
     ).toBeVisible();
     // No single bullseye and no annotation drawing in the fused view.
     await expect(page.getByLabel('Bullseye grid')).toBeDisabled();
     await expect(page.getByTestId('tool-markpoint')).toBeHidden();
+    // Extents toggle sits left of Recenter, on by default, and toggles.
+    const extentsButton = page.getByRole('button', { name: 'Extents' });
+    await expect(extentsButton).toBeVisible();
+    await expect(extentsButton).toHaveAttribute('aria-pressed', 'true');
+    const extentsBox = await extentsButton.boundingBox();
+    const recenterBox = await page
+      .getByRole('button', { name: 'Recenter' })
+      .boundingBox();
+    expect(extentsBox).not.toBeNull();
+    expect(recenterBox).not.toBeNull();
+    expect(extentsBox!.x + extentsBox!.width).toBeLessThanOrEqual(
+      recenterBox!.x + 1
+    );
+    await extentsButton.click();
+    await expect(extentsButton).toHaveAttribute('aria-pressed', 'false');
+    await extentsButton.click();
+    await expect(extentsButton).toHaveAttribute('aria-pressed', 'true');
     const zoomOut = page.getByRole('button', { name: 'Zoom Out' });
     await zoomOut.click();
     await expect(
@@ -731,9 +748,11 @@ test.describe('Linesman GCI end to end', () => {
     await expect(details.getByText('Germany', { exact: true })).toBeVisible();
     await expect(details.getByText(/Bullseye BRAA \(Germany\)/)).toBeVisible();
 
-    // Another theatre, then Escape clears the selection.
+    // Another theatre, then Escape clears the selection. The Extents
+    // toggle is fused-view only.
     await theatreSelect.selectOption('caucasus');
     await expect(page.getByText(/Airbases \(21 of 21\)/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Extents' })).toBeHidden();
     await page.getByRole('button', { name: /Batumi/ }).click();
     await expect(page.getByLabel('Airbase details').getByText('UGSB')).toBeVisible();
     await page.getByRole('application', { name: /Map explorer/ }).click({

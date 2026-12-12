@@ -9,6 +9,10 @@ export const NevadaTheater: TheaterData = {
   defaultScaleNmPerScreen: 200,
   magneticVarDeg: 11,
   bullseye: { name: 'BULLSEYE', lat: 37.5, lon: -115.15 },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 34.354167, maxLat: 39.801667, minLon: -119.986944, maxLon: -112.451389 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

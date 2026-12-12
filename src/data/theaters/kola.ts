@@ -9,6 +9,10 @@ export const KolaTheater: TheaterData = {
   defaultScaleNmPerScreen: 300,
   magneticVarDeg: 14,
   bullseye: { name: 'BULLSEYE', lat: 67.0, lon: 26.0 },
+  // Map extent rectangle(s), ported from sneaker; source: detection box.
+  extents: [
+    { minLat: 62, maxLat: 73, minLon: -4, maxLon: 40 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

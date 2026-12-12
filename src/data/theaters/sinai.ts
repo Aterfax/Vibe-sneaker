@@ -9,6 +9,10 @@ export const SinaiTheater: TheaterData = {
   defaultScaleNmPerScreen: 250,
   magneticVarDeg: 4.5,
   bullseye: { name: 'BULLSEYE', lat: 30.0, lon: 32.0 },
+  // Map extent rectangle(s), ported from sneaker; source: detection box.
+  extents: [
+    { minLat: 25, maxLat: 34, minLon: 27, maxLon: 37 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

@@ -12,6 +12,7 @@ import {
   Route as RouteIcon,
   ShieldAlert,
   Square,
+  SquareDashed,
 } from 'lucide-react';
 import {
   Airbase,
@@ -19,6 +20,7 @@ import {
   AnnotationKind,
   BraaPin,
   GeoPoint,
+  MapExtent,
   RadarTrack,
   ScopeSettings,
   WatchZone,
@@ -125,6 +127,12 @@ interface RadarCanvasProps {
    * shown, but drawing new ones is disabled because ownership (which
    * theatre they save under) would be ambiguous. */
   hideAnnotationTools?: boolean;
+  /** Theatre bounding-extent rectangles to outline when shown. The
+   * toggle button (left of Recenter) renders only when
+   * onToggleTheaterExtents is provided: the fused All-theatres view. */
+  theaterExtents?: MapExtent[];
+  showTheaterExtents?: boolean;
+  onToggleTheaterExtents?: () => void;
   /** Operator-drawn annotations for this theatre (scope + explorer). */
   annotations?: Annotation[];
   selectedAnnotationId?: string | null;
@@ -203,6 +211,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   onSelectAirbase,
   hideBullseye = false,
   hideAnnotationTools = false,
+  theaterExtents = [],
+  showTheaterExtents = false,
+  onToggleTheaterExtents,
   annotations = [],
   selectedAnnotationId = null,
   onSelectAnnotation,
@@ -561,6 +572,36 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             const mid = awy.points[Math.floor(awy.points.length / 2)];
             const mp = latLonToScreen(mid.lat, mid.lon);
             drawHaloText(awy.label, mp.x + 6, mp.y - 4, pal.textMuted, pal.halo);
+          }
+        }
+        ctx.restore();
+      }
+
+      // 3b. Theatre bounding extents (fused All-theatres view, toggled
+      // from the Extents button left of Recenter). Amber outline with a
+      // faint fill, drawn under airbases/tracks; the theatre name sits
+      // inside the top-left corner when the rectangle is wide enough on
+      // screen for the label not to pile onto its neighbours.
+      if (showTheaterExtents && theaterExtents.length > 0) {
+        ctx.save();
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        for (const ext of theaterExtents) {
+          const nw = latLonToScreen(ext.maxLat, ext.minLon);
+          const se = latLonToScreen(ext.minLat, ext.maxLon);
+          const x = Math.min(nw.x, se.x);
+          const y = Math.min(nw.y, se.y);
+          const w = Math.abs(se.x - nw.x);
+          const h = Math.abs(se.y - nw.y);
+          if (x + w < 0 || y + h < 0 || x > size.width || y > size.height) {
+            continue;
+          }
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.05)';
+          ctx.fillRect(x, y, w, h);
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(x, y, w, h);
+          if (ext.name && w >= 76 && h >= 24) {
+            drawHaloText(ext.name, x + 5, y + 14, '#F59E0B', pal.halo);
           }
         }
         ctx.restore();
@@ -1649,6 +1690,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     selectedAirbaseId,
     hideBullseye,
     hoveredAirbaseId,
+    theaterExtents,
+    showTheaterExtents,
   ]);
 
   // Zoom keeping the geo point under (sx, sy) fixed on screen. factor < 1
@@ -2570,6 +2613,24 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           NM
         </span>
         <div className={`w-px h-4 mx-0.5 ${isLightHud ? 'bg-slate-300' : 'bg-slate-700'}`} />
+        {onToggleTheaterExtents && (
+          <button
+            type="button"
+            onClick={onToggleTheaterExtents}
+            aria-pressed={showTheaterExtents}
+            className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              showTheaterExtents
+                ? 'bg-amber-500 text-slate-950 font-semibold'
+                : isLightHud
+                ? 'hover:bg-slate-100'
+                : 'hover:bg-slate-800'
+            }`}
+            title="Toggle theatre bounding extents"
+          >
+            <SquareDashed className="w-3.5 h-3.5" />
+            <span>Extents</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onResetView}

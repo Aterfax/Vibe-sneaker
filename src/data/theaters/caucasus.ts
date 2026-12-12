@@ -13,6 +13,10 @@ export const CaucasusTheater: TheaterData = {
     lat: 42.25,
     lon: 42.05,
   },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 38.868333, maxLat: 48.388056, minLon: 26.786389, maxLon: 47.136389 },
+  ],
   coastlines: [
     // Eastern Black Sea shoreline (from Crimea/Kerch edge down past Sochi, Sukhumi, Poti, Batumi, Trabzon)
     [

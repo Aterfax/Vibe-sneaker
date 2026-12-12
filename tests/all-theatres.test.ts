@@ -8,6 +8,7 @@ import {
   explorerTheaterById,
 } from '../src/data/theaters/index.ts';
 import { filterAirbases } from '../src/utils/airbase.ts';
+import { buildExtentFeatures } from '../src/utils/maplibre3d.ts';
 import { MAX_SCALE_NM } from '../src/utils/scopePerf.ts';
 
 describe('fused All-theatres explorer theatre', () => {
@@ -54,13 +55,33 @@ describe('fused All-theatres explorer theatre', () => {
     assert.equal(explorerTheaterById('no-such-theatre'), THEATERS[0]);
   });
 
-  test('default viewport frames the full airbase extent', () => {
-    const lats = AllTheatresTheater.airbases.map((ab) => ab.lat);
-    const lons = AllTheatresTheater.airbases.map((ab) => ab.lon);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLon = Math.min(...lons);
-    const maxLon = Math.max(...lons);
+  test('every theatre declares a sane bounding extent, fused with names', () => {
+    for (const t of THEATERS) {
+      assert.ok(t.extents.length >= 1, `${t.id} has no extent`);
+      for (const e of t.extents) {
+        assert.ok(e.minLat < e.maxLat && e.minLon < e.maxLon, `${t.id} extent inverted`);
+        assert.ok(e.minLat >= -90 && e.maxLat <= 90, `${t.id} extent latitude`);
+        assert.ok(e.minLon >= -180 && e.maxLon <= 180, `${t.id} extent longitude`);
+        // Theatre centre inside its own extent.
+        assert.ok(t.centerLat >= e.minLat && t.centerLat <= e.maxLat, `${t.id} centre lat`);
+        assert.ok(t.centerLon >= e.minLon && t.centerLon <= e.maxLon, `${t.id} centre lon`);
+      }
+    }
+    assert.equal(
+      AllTheatresTheater.extents.length,
+      THEATERS.reduce((n, t) => n + t.extents.length, 0)
+    );
+    assert.deepEqual(
+      AllTheatresTheater.extents.map((e) => e.name).sort(),
+      THEATERS.map((t) => t.name).sort()
+    );
+  });
+
+  test('default viewport frames the union of theatre extents', () => {
+    const minLat = Math.min(...AllTheatresTheater.extents.map((e) => e.minLat));
+    const maxLat = Math.max(...AllTheatresTheater.extents.map((e) => e.maxLat));
+    const minLon = Math.min(...AllTheatresTheater.extents.map((e) => e.minLon));
+    const maxLon = Math.max(...AllTheatresTheater.extents.map((e) => e.maxLon));
 
     // Centre sits inside the extent, near its midpoint.
     assert.ok(AllTheatresTheater.centerLat > minLat);
@@ -76,6 +97,19 @@ describe('fused All-theatres explorer theatre', () => {
       `default scale ${AllTheatresTheater.defaultScaleNmPerScreen} < width fit ${widthFitNm}`
     );
     assert.ok(MAX_SCALE_NM > AllTheatresTheater.defaultScaleNmPerScreen);
+  });
+
+  test('extent GeoJSON for the 3D layer is closed rings plus labels', () => {
+    const fc = buildExtentFeatures(AllTheatresTheater.extents);
+    const rings = fc.features.filter((f) => f.properties.kind === 'extent');
+    const labels = fc.features.filter((f) => f.properties.kind === 'extent-label');
+    assert.equal(rings.length, 14);
+    assert.equal(labels.length, 14);
+    for (const ring of rings) {
+      const coords = (ring.geometry.coordinates as number[][][])[0];
+      assert.equal(coords.length, 5);
+      assert.deepEqual(coords[0], coords[4], 'ring must close');
+    }
   });
 
   test('airbase search matches home theatre name', () => {

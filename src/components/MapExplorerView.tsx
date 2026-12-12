@@ -77,6 +77,10 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
   const isAllTheatres = theater.id === ALL_THEATRES_ID;
   const [query, setQuery] = useState('');
   const [localSettings, setLocalSettings] = useState<ScopeSettings>(settings);
+  // Theatre bounding extents in the fused view, on by default (as in
+  // sneaker's Show Map Extent), toggled from the Extents button left of
+  // Recenter. Session-only explorer state, like the layer toggles.
+  const [showExtents, setShowExtents] = useState(true);
 
   // Follow operator settings until the explorer copy is first tweaked is
   // over-engineering; instead resync the non-layer fields that matter
@@ -467,6 +471,11 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
             settings={localSettings}
             explorerMode
             hideBullseye={isAllTheatres}
+            theaterExtents={theater.extents}
+            showTheaterExtents={isAllTheatres && showExtents}
+            onToggleTheaterExtents={
+              isAllTheatres ? () => setShowExtents((v) => !v) : undefined
+            }
             selectedAirbaseId={selectedAirbaseId}
             onSelectTrack={noop}
             onSelectAirbase={onSelectAirbase}
@@ -520,6 +529,11 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         explorerMode
         hideBullseye={isAllTheatres}
         hideAnnotationTools={isAllTheatres}
+        theaterExtents={theater.extents}
+        showTheaterExtents={isAllTheatres && showExtents}
+        onToggleTheaterExtents={
+          isAllTheatres ? () => setShowExtents((v) => !v) : undefined
+        }
         selectedAirbaseId={selectedAirbaseId}
         onSelectAirbase={onSelectAirbase}
       />
