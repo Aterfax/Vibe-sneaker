@@ -9,6 +9,10 @@ export const MarianasTheater: TheaterData = {
   defaultScaleNmPerScreen: 200,
   magneticVarDeg: 0,
   bullseye: { name: 'BULLSEYE', lat: 16.21, lon: 145.4 },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 10.739167, maxLat: 22.220833, minLon: 136.973333, maxLon: 152.123889 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

@@ -116,7 +116,7 @@ export const TOUR_STEPS: TourStep[] = [
   {
     id: 'explorer',
     title: 'Map Explorer',
-    body: 'Browse any of the 11 DCS theatres as static map data — airbases, bullseye and watch zones with no live objects. Switch theatre independently of your feed, search or click an airbase for its elevation, runway heading, coordinates and bullseye BRAA. Exploring never disturbs the operational picture.',
+    body: 'Browse any of the fourteen DCS theatres as static map data — airbases, bullseye and watch zones with no live objects. Switch theatre independently of your feed, search or click an airbase for its elevation, runway heading, coordinates and bullseye BRAA. The All theatres option fuses every theatre into one zoomed-out view; its Extents button (top right, left of Recenter) toggles each theatre\'s bounding-extent outline. Exploring never disturbs the operational picture.',
     target: 'explorer',
   },
   {

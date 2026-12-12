@@ -4,12 +4,14 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 // Same-origin worker bundle (CSP: default-src 'self'; a blob worker
 // would be blocked). Vite emits this as a separate asset.
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import type { Airbase, Annotation, RadarTrack, ScopeSettings, WatchZone } from '../types/gci';
+import { SquareDashed } from 'lucide-react';
+import type { Airbase, Annotation, MapExtent, RadarTrack, ScopeSettings, WatchZone } from '../types/gci';
 import { getScopePalette } from '../utils/mapLayers';
 import { destinationPoint } from '../utils/geo';
 import {
   buildAirbaseFeatures,
   buildAnnotationFeatures,
+  buildExtentFeatures,
   buildRangeRingFeatures,
   buildThreatRingFeatures,
   buildTrackFeatures,
@@ -46,6 +48,11 @@ export interface MapLibreScopeProps {
   selectedAirbaseId?: string | null;
   /** Fused All-theatres explorer: no single bullseye/rings to draw. */
   hideBullseye?: boolean;
+  /** Theatre bounding extents; toggle button renders when
+   * onToggleTheaterExtents is provided (fused All-theatres view). */
+  theaterExtents?: MapExtent[];
+  showTheaterExtents?: boolean;
+  onToggleTheaterExtents?: () => void;
   onSelectTrack: (trackId: string | null, additive?: boolean) => void;
   onSelectAirbase?: (airbaseId: string | null) => void;
   onViewportChange: (centerLat: number, centerLon: number, scaleNm: number) => void;
@@ -530,10 +537,44 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
       addIcon('ring-watched', ringImage('#22D3EE'));
 
       const empty = { type: 'FeatureCollection' as const, features: [] };
-      for (const id of ['watchzones', 'annotations', 'rings', 'threats', 'trails', 'airbases', 'tracks']) {
+      for (const id of ['extents', 'watchzones', 'annotations', 'rings', 'threats', 'trails', 'airbases', 'tracks']) {
         map.addSource(id, { type: 'geojson', data: empty });
       }
 
+      map.addLayer({
+        id: 'extents-fill',
+        type: 'fill',
+        source: 'extents',
+        filter: ['==', ['get', 'kind'], 'extent'],
+        paint: { 'fill-color': '#F59E0B', 'fill-opacity': 0.05 },
+      });
+      map.addLayer({
+        id: 'extents-line',
+        type: 'line',
+        source: 'extents',
+        filter: ['==', ['get', 'kind'], 'extent'],
+        paint: { 'line-color': '#F59E0B', 'line-width': 1.5, 'line-opacity': 0.85 },
+      });
+      map.addLayer({
+        id: 'extents-label',
+        type: 'symbol',
+        source: 'extents',
+        filter: ['==', ['get', 'kind'], 'extent-label'],
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-font': ['Open Sans Semibold'],
+          'text-size': 11,
+          'text-offset': [0.4, 0.6],
+          'text-anchor': 'top-left',
+          'text-allow-overlap': false,
+          'text-optional': true,
+        },
+        paint: {
+          'text-color': '#F59E0B',
+          'text-halo-color': pal.halo,
+          'text-halo-width': 1.4,
+        },
+      });
       map.addLayer({
         id: 'watchzones-fill',
         type: 'fill',
@@ -902,6 +943,8 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         watchZones: p.watchZones,
         annotations: p.annotations ?? [],
         selectedAnnotationId: p.selectedAnnotationId ?? null,
+        extents: p.theaterExtents ?? [],
+        showExtents: p.showTheaterExtents ?? false,
       });
       if (staticKey !== lastStaticKey.current) {
         lastStaticKey.current = staticKey;
@@ -910,6 +953,12 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
           'rings',
           showRings
             ? buildRangeRingFeatures(p.bullseye, step)
+            : { type: 'FeatureCollection', features: [] }
+        );
+        set(
+          'extents',
+          p.showTheaterExtents
+            ? buildExtentFeatures(p.theaterExtents ?? [])
             : { type: 'FeatureCollection', features: [] }
         );
         set('watchzones', buildWatchZoneFeatures(p.watchZones));
@@ -959,6 +1008,22 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
       {/* Explicit size: MapLibre's stylesheet sets position:relative on
           its container, which would defeat absolute inset-0 sizing. */}
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      {props.onToggleTheaterExtents && (
+        <button
+          type="button"
+          onClick={props.onToggleTheaterExtents}
+          aria-pressed={props.showTheaterExtents ?? false}
+          title="Toggle theatre bounding extents"
+          className={`absolute top-3 right-14 z-10 flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded-md border shadow-sm transition-colors whitespace-nowrap ${
+            props.showTheaterExtents
+              ? 'bg-amber-500 text-slate-950 font-semibold border-amber-500'
+              : 'bg-slate-900/92 text-slate-200 border-slate-700/80 hover:bg-slate-800'
+          }`}
+        >
+          <SquareDashed className="w-3.5 h-3.5" />
+          <span>Extents</span>
+        </button>
+      )}
       {!ready && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs uppercase tracking-widest text-slate-300">
           Loading 3D terrain…

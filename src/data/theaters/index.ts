@@ -49,22 +49,26 @@ export const ALL_THEATRES_ID = 'all';
  * Explorer. Airbase ids are namespaced by home theatre (overlapping
  * theatres such as Normandy/The Channel and Syria/Sinai share ids) and
  * each copy carries its home theatre for list/details/BRAA. Centre and
- * default scale frame the full airbase extent (lat -54.9..71.0,
- * lon -118.1..145.8; centre is the Mercator midpoint) on a typical
- * canvas; MAX_SCALE_NM leaves headroom to zoom further back on
- * wide/short viewports. There is no single bullseye or magnetic
- * variation across theatres, so the explorer hides the bullseye grid in
- * this view and details use the selected airbase's home theatre.
+ * default scale frame the union of the theatre extent rectangles
+ * (lat -56.4..73.0, lon -120.0..152.1; centre is the Mercator
+ * midpoint) on a typical canvas; MAX_SCALE_NM leaves headroom to zoom
+ * further back on wide/short viewports. There is no single bullseye or
+ * magnetic variation across theatres, so the explorer hides the
+ * bullseye grid in this view and details use the selected airbase's
+ * home theatre.
  */
 export const AllTheatresTheater: TheaterData = {
   id: ALL_THEATRES_ID,
   name: 'All theatres',
   regionLabel: 'Every DCS theatre fused into one view',
-  centerLat: 17.9,
-  centerLon: 13.9,
-  defaultScaleNmPerScreen: 16000,
+  centerLat: 19.7,
+  centerLon: 16.1,
+  defaultScaleNmPerScreen: 16500,
   magneticVarDeg: 0,
-  bullseye: { name: 'ALL THEATRES', lat: 17.9, lon: 13.9 },
+  bullseye: { name: 'ALL THEATRES', lat: 19.7, lon: 16.1 },
+  extents: THEATERS.flatMap((t) =>
+    t.extents.map((e) => ({ ...e, name: t.name }))
+  ),
   coastlines: THEATERS.flatMap((t) => t.coastlines),
   ridges: THEATERS.flatMap((t) => t.ridges),
   airways: THEATERS.flatMap((t) => t.airways),

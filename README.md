@@ -51,7 +51,8 @@ a map explorer and an operator scratch pad. It is fed by:
 - **Theatres and Map Explorer**: all fourteen DCS theatres with complete
   airbase lists (830 airbases); Explorer browses any theatre's
   airbases without a feed connection, or all of them fused into one
-  zoomed-out **All theatres** view.
+  zoomed-out **All theatres** view with toggleable per-theatre
+  bounding-extent outlines.
 - **Command palette**: `Ctrl`/`Cmd`+`K` to jump to tracks, theatres,
   views, feeds, layers, profiles and actions; `?` lists shortcuts.
 - **Operator state and profiles**: settings, zones, annotations, tags

@@ -115,7 +115,8 @@ All fourteen DCS theatres are supported, one
 data file each under `src/data/theaters/`: Caucasus, Persian Gulf, Syria,
 Afghanistan, Falklands, Germany, Iraq, Kola, Marianas, Marianas WWII,
 Nevada, Normandy, Sinai and The Channel. Each provides centre, bullseye,
-approximate magnetic variation and a complete airbase list (830 airbases
+bounding-extent rectangle, approximate magnetic variation and a complete
+airbase list (830 airbases
 in total, including heliport markers, with ICAO, elevation,
 runway heading and TACAN where applicable), so live servers and imported
 recordings centre correctly on any map. Caucasus, Persian Gulf and Syria
@@ -130,7 +131,12 @@ into one view, zoomed right back to frame the full extent (zoom out
 reaches 20,000 NM across the screen); search also matches home theatre
 name, details and BRAA use the selected airbase's home theatre, and
 there is no bullseye grid or annotation drawing in the fused view
-(pick a single theatre to draw).
+(pick a single theatre to draw). The **Extents** button at the top
+right of the fused view, left of Recenter, toggles each theatre's
+bounding-extent outline (amber, labelled where the rectangle is wide
+enough on screen; on by default, in both the 2D scope and the 3D
+terrain layer). Extent rectangles are ported from sneaker's map
+registry.
 
 ## Command palette
 

@@ -9,6 +9,10 @@ export const IraqTheater: TheaterData = {
   defaultScaleNmPerScreen: 250,
   magneticVarDeg: 5,
   bullseye: { name: 'BULLSEYE', lat: 33.0, lon: 45.0 },
+  // Map extent rectangle(s), ported from sneaker; source: detection box.
+  extents: [
+    { minLat: 29, maxLat: 37, minLon: 39, maxLon: 51 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

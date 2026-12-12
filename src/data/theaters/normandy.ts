@@ -9,6 +9,10 @@ export const NormandyTheater: TheaterData = {
   defaultScaleNmPerScreen: 200,
   magneticVarDeg: 1,
   bullseye: { name: 'BULLSEYE', lat: 50.12, lon: 0.3 },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 48.2325, maxLat: 51.488056, minLon: -4.213889, maxLon: 2.187222 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

@@ -9,6 +9,10 @@ export const GermanyTheater: TheaterData = {
   defaultScaleNmPerScreen: 300,
   magneticVarDeg: 4,
   bullseye: { name: 'BULLSEYE', lat: 51.5, lon: 11.0 },
+  // Map extent rectangle(s), ported from sneaker; source: detection box.
+  extents: [
+    { minLat: 47, maxLat: 56, minLon: 5, maxLon: 17 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

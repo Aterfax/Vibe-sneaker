@@ -1,4 +1,4 @@
-import type { Airbase, Annotation, RadarTrack, WatchZone } from '../types/gci';
+import type { Airbase, Annotation, MapExtent, RadarTrack, WatchZone } from '../types/gci';
 import { destinationPoint, getWatchZoneRectCorners } from './geo';
 import { clampScaleNm } from './scopePerf';
 
@@ -175,6 +175,37 @@ export function buildRangeRingFeatures(
   return fc(features);
 }
 
+/** Theatre bounding-extent rectangles as closed polygon rings, with a
+ * name label point inside the top-left corner (collision-managed by
+ * the symbol layer, so small neighbours drop out at world zoom). */
+export function buildExtentFeatures(extents: MapExtent[]): GeoJsonCollection {
+  const features: GeoJsonFeature[] = [];
+  for (const ext of extents) {
+    features.push({
+      type: 'Feature',
+      geometry: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [ext.minLon, ext.minLat],
+            [ext.maxLon, ext.minLat],
+            [ext.maxLon, ext.maxLat],
+            [ext.minLon, ext.maxLat],
+            [ext.minLon, ext.minLat],
+          ],
+        ],
+      },
+      properties: { kind: 'extent', name: ext.name ?? '' },
+    });
+    if (ext.name) {
+      features.push(
+        point(ext.minLon, ext.maxLat, { kind: 'extent-label', name: ext.name })
+      );
+    }
+  }
+  return fc(features);
+}
+
 export function buildWatchZoneFeatures(zones: WatchZone[]): GeoJsonCollection {
   const features: GeoJsonFeature[] = [];
   for (const z of zones) {
@@ -267,6 +298,8 @@ export function staticSourceKey(args: {
   watchZones: WatchZone[];
   annotations?: Annotation[];
   selectedAnnotationId?: string | null;
+  extents?: MapExtent[];
+  showExtents?: boolean;
 }): string {
   const abs = args.showAirbases
     ? args.airbases.map((ab) => `${ab.id}:${ab.coalition}:${ab.runwayHdg}`).join(',')
@@ -288,6 +321,11 @@ export function staticSourceKey(args: {
     args.selectedAirbaseId ?? '',
     args.showRings ? `${args.bullseye.name}:${args.bullseye.lat},${args.bullseye.lon}:${args.ringStepNm}` : '',
     zones,
+    args.showExtents
+      ? (args.extents ?? [])
+          .map((e) => `${e.name ?? ''}:${e.minLat},${e.maxLat},${e.minLon},${e.maxLon}`)
+          .join(',')
+      : '',
   ].join('|');
 }
 

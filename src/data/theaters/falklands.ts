@@ -9,6 +9,10 @@ export const FalklandsTheater: TheaterData = {
   defaultScaleNmPerScreen: 250,
   magneticVarDeg: -8,
   bullseye: { name: 'BULLSEYE', lat: -52.05, lon: -64.42 },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: -56.437222, maxLat: -45.855, minLon: -84.717222, maxLon: -38.185833 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

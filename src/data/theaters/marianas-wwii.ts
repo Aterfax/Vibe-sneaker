@@ -9,6 +9,10 @@ export const MarianasWWIITheater: TheaterData = {
   defaultScaleNmPerScreen: 200,
   magneticVarDeg: 0,
   bullseye: { name: 'BULLSEYE', lat: 15.01, lon: 145.48 },
+  // Map extent rectangle(s), ported from sneaker; source: airbase footprint (no detection branch in sneaker).
+  extents: [
+    { minLat: 13.4398, maxLat: 18.1244, minLon: 144.6336, maxLon: 145.8092 },
+  ],
   coastlines: [],
   ridges: [],
   airways: [],

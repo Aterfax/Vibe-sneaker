@@ -13,6 +13,10 @@ export const PersianGulfTheater: TheaterData = {
     lat: 26.35,
     lon: 56.15,
   },
+  // Map extent rectangle(s), ported from sneaker; source: DMS corner coords in map_sizes.txt.
+  extents: [
+    { minLat: 21.87, maxLat: 32.931944, minLon: 46.593333, maxLon: 63.984167 },
+  ],
   coastlines: [
     // Musandam & UAE Coastline
     [
