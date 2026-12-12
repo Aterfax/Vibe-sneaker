@@ -44,6 +44,8 @@ export interface MapLibreScopeProps {
   settings: ScopeSettings;
   explorerMode?: boolean;
   selectedAirbaseId?: string | null;
+  /** Fused All-theatres explorer: no single bullseye/rings to draw. */
+  hideBullseye?: boolean;
   onSelectTrack: (trackId: string | null, additive?: boolean) => void;
   onSelectAirbase?: (airbaseId: string | null) => void;
   onViewportChange: (centerLat: number, centerLon: number, scaleNm: number) => void;
@@ -481,7 +483,9 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
         zoom: scaleNmToZoom(p.scaleNmPerScreen, p.centerLat, container.clientWidth),
         pitch: 55,
         bearing: 0,
-        minZoom: 3,
+        // 0 so the fused All-theatres view can zoom right back to
+        // near whole-world (scaleNmToZoom floors at 0 to match).
+        minZoom: 0,
         maxZoom: 15.5,
         maxPitch: 75,
         attributionControl: { compact: true },
@@ -887,7 +891,7 @@ export const MapLibreScope: React.FC<MapLibreScopeProps> = (props) => {
       // at 10 Hz they otherwise cost ~1 ms/update of cloning plus
       // worker re-indexing for data that has not moved.
       const step = ringStepNm(p.scaleNmPerScreen);
-      const showRings = s.showRangeRings || s.showBullseyeGrid;
+      const showRings = !p.hideBullseye && (s.showRangeRings || s.showBullseyeGrid);
       const staticKey = staticSourceKey({
         airbases: p.airbases,
         selectedAirbaseId: p.selectedAirbaseId ?? null,

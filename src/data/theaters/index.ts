@@ -38,3 +38,52 @@ export const THEATERS: TheaterData[] = [
   SinaiTheater,
   TheChannelTheater,
 ];
+
+/** Explorer-only fused view of every theatre at once. Deliberately not
+ * part of THEATERS: a feed/roster theatreId must always name one real
+ * DCS map, so 'all' must never resolve as a scope theatre. */
+export const ALL_THEATRES_ID = 'all';
+
+/**
+ * Every theatre's map data fused into one synthetic theatre for the Map
+ * Explorer. Airbase ids are namespaced by home theatre (overlapping
+ * theatres such as Normandy/The Channel and Syria/Sinai share ids) and
+ * each copy carries its home theatre for list/details/BRAA. Centre and
+ * default scale frame the full airbase extent (lat -54.9..71.0,
+ * lon -118.1..145.8; centre is the Mercator midpoint) on a typical
+ * canvas; MAX_SCALE_NM leaves headroom to zoom further back on
+ * wide/short viewports. There is no single bullseye or magnetic
+ * variation across theatres, so the explorer hides the bullseye grid in
+ * this view and details use the selected airbase's home theatre.
+ */
+export const AllTheatresTheater: TheaterData = {
+  id: ALL_THEATRES_ID,
+  name: 'All theatres',
+  regionLabel: 'Every DCS theatre fused into one view',
+  centerLat: 17.9,
+  centerLon: 13.9,
+  defaultScaleNmPerScreen: 16000,
+  magneticVarDeg: 0,
+  bullseye: { name: 'ALL THEATRES', lat: 17.9, lon: 13.9 },
+  coastlines: THEATERS.flatMap((t) => t.coastlines),
+  ridges: THEATERS.flatMap((t) => t.ridges),
+  airways: THEATERS.flatMap((t) => t.airways),
+  airbases: THEATERS.flatMap((t) =>
+    t.airbases.map((ab) => ({
+      ...ab,
+      id: `${t.id}:${ab.id}`,
+      theaterId: t.id,
+      theaterName: t.name,
+    }))
+  ),
+  initialTracks: [],
+  initialWatchZones: THEATERS.flatMap((t) => t.initialWatchZones),
+};
+
+/** Theatre choices offered by the Map Explorer: fused view first. */
+export const EXPLORER_THEATERS: TheaterData[] = [AllTheatresTheater, ...THEATERS];
+
+/** Resolve an explorer theatre id, falling back to the first real theatre. */
+export function explorerTheaterById(id: string): TheaterData {
+  return EXPLORER_THEATERS.find((t) => t.id === id) ?? THEATERS[0];
+}

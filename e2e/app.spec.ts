@@ -703,6 +703,34 @@ test.describe('Linesman GCI end to end', () => {
     await page.getByLabel('Search airbases').fill('Wittstock');
     await expect(page.getByText(/Airbases \(1 of 247\)/)).toBeVisible();
 
+    // All theatres fuses every theatre into one view, zoomed right back
+    // to frame the full extent, with headroom to zoom out further.
+    await theatreSelect.selectOption('all');
+    await expect(page.getByText(/Airbases \(830 of 830\)/)).toBeVisible();
+    await expect(
+      page.getByLabel(/Viewport width 16000 nautical miles/)
+    ).toBeVisible();
+    // No single bullseye and no annotation drawing in the fused view.
+    await expect(page.getByLabel('Bullseye grid')).toBeDisabled();
+    await expect(page.getByTestId('tool-markpoint')).toBeHidden();
+    const zoomOut = page.getByRole('button', { name: 'Zoom Out' });
+    await zoomOut.click();
+    await expect(
+      page.getByLabel(/Viewport width 20000 nautical miles/)
+    ).toBeVisible();
+    await zoomOut.click();
+    await expect(
+      page.getByLabel(/Viewport width 20000 nautical miles/)
+    ).toBeVisible();
+
+    // Search matches airbase and home theatre; details name the theatre
+    // and BRAA is against its bullseye.
+    await page.getByLabel('Search airbases').fill('Wittstock');
+    await expect(page.getByText(/Airbases \(1 of 830\)/)).toBeVisible();
+    await page.getByRole('button', { name: /Wittstock/ }).click();
+    await expect(details.getByText('Germany', { exact: true })).toBeVisible();
+    await expect(details.getByText(/Bullseye BRAA \(Germany\)/)).toBeVisible();
+
     // Another theatre, then Escape clears the selection.
     await theatreSelect.selectOption('caucasus');
     await expect(page.getByText(/Airbases \(21 of 21\)/)).toBeVisible();

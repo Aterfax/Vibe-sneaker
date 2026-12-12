@@ -12,7 +12,7 @@ import {
   Server,
   Zap,
 } from 'lucide-react';
-import { THEATERS } from '../data/theaters/index';
+import { EXPLORER_THEATERS, THEATERS } from '../data/theaters/index';
 import type {
   OperatorProfile,
   RadarTrack,
@@ -217,7 +217,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (props) => {
 
     // Theatres open in Map Explorer: the scope theatre is driven by the
     // feed, so browsing another theatre must not disturb the picture.
-    for (const theater of THEATERS) {
+    // Includes the fused All-theatres explorer view.
+    for (const theater of EXPLORER_THEATERS) {
       items.push({
         id: `theatre-${theater.id}`,
         group: 'Theatres',

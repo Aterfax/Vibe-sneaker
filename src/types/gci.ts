@@ -86,6 +86,11 @@ export interface Airbase {
   elevationFt: number;
   runwayHdg: number;
   tacan?: string;
+  /** Home theatre, set only on the fused All-theatres explorer copies
+   * (whose ids are namespaced `theaterId:airbaseId` because overlapping
+   * theatres share airbase ids). */
+  theaterId?: string;
+  theaterName?: string;
 }
 
 export type WatchZoneShape = 'CIRCLE' | 'RECTANGLE';

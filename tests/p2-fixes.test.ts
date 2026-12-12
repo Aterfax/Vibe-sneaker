@@ -485,22 +485,30 @@ describe('tags and profiles', () => {
 
 
 describe('zoom scale limits', () => {
-  test('clamps to airfield-close minimum and theatre maximum', () => {
+  test('clamps to airfield-close minimum and whole-world maximum', () => {
     assert.equal(MIN_SCALE_NM, 4);
-    assert.equal(MAX_SCALE_NM, 550);
+    assert.equal(MAX_SCALE_NM, 20000);
     assert.equal(clampScaleNm(1), 4);
     assert.equal(clampScaleNm(4), 4);
     assert.equal(clampScaleNm(25), 25);
-    assert.equal(clampScaleNm(1000), 550);
-    assert.equal(clampScaleNm(Number.NaN), 550);
+    assert.equal(clampScaleNm(1000), 1000);
+    assert.equal(clampScaleNm(16000), 16000);
+    assert.equal(clampScaleNm(99999), 20000);
+    assert.equal(clampScaleNm(Number.NaN), 20000);
   });
 
   test('ring and graticule steps shrink with scale', () => {
+    assert.equal(ringStepNm(16000), 1000);
+    assert.equal(ringStepNm(2000), 500);
+    assert.equal(ringStepNm(1000), 200);
     assert.equal(ringStepNm(300), 40);
     assert.equal(ringStepNm(175), 25);
     assert.equal(ringStepNm(100), 10);
     assert.equal(ringStepNm(25), 5);
     assert.equal(ringStepNm(4), 1);
+    assert.equal(gridStepDeg(16000), 20);
+    assert.equal(gridStepDeg(5000), 10);
+    assert.equal(gridStepDeg(2000), 5);
     assert.equal(gridStepDeg(175), 1);
     assert.equal(gridStepDeg(25), 0.1);
     assert.equal(gridStepDeg(4), 0.02);
