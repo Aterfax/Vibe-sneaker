@@ -165,7 +165,7 @@ describe('operator profile snapshots', () => {
     assert.equal(clean.settings.showTrails, SETTINGS.showTrails);
     assert.equal(clean.settings.trailLength, 60);
     assert.equal(clean.serverId, null);
-    assert.deepEqual(clean.scopeViewport, { centerLat: 90, centerLon: -180, scaleNm: 550 });
+    assert.deepEqual(clean.scopeViewport, { centerLat: 90, centerLon: -180, scaleNm: 20000 });
     assert.equal(clean.explorer.theaterId, 'caucasus');
     assert.deepEqual(clean.explorer.viewport, DEFAULTS.explorer.viewport);
     assert.deepEqual(clean.watchZonesByTheater, { caucasus: [] });

@@ -5,8 +5,11 @@ import { bearingDeg, distanceNm } from './geo';
 /** Closest zoom: 4 NM across the screen puts a ~1-2 NM runway/airfield
  * across most of the viewport. */
 export const MIN_SCALE_NM = 4;
-/** Widest zoom: whole-theatre view. */
-export const MAX_SCALE_NM = 550;
+/** Widest zoom: near whole-world, so the fused All-theatres explorer
+ * view (airbases spanning lon -118..146) fits with headroom on
+ * wide/short viewports. A single theatre still defaults to its own
+ * whole-theatre scale; this only raises how far back zoom may go. */
+export const MAX_SCALE_NM = 20000;
 
 export function clampScaleNm(scaleNm: number): number {
   if (!Number.isFinite(scaleNm)) return MAX_SCALE_NM;
@@ -16,6 +19,9 @@ export function clampScaleNm(scaleNm: number): number {
 /** Bullseye range-ring spacing for a given scale, so rings stay visible
  * (and uncrowded) from whole-theatre down to airfield zoom. */
 export function ringStepNm(scaleNmPerScreen: number): number {
+  if (scaleNmPerScreen > 4000) return 1000;
+  if (scaleNmPerScreen > 1500) return 500;
+  if (scaleNmPerScreen > 700) return 200;
   if (scaleNmPerScreen > 240) return 40;
   if (scaleNmPerScreen > 110) return 25;
   if (scaleNmPerScreen > 40) return 10;
@@ -25,6 +31,9 @@ export function ringStepNm(scaleNmPerScreen: number): number {
 
 /** Lat/lon graticule spacing in degrees for a given scale. */
 export function gridStepDeg(scaleNmPerScreen: number): number {
+  if (scaleNmPerScreen > 8000) return 20;
+  if (scaleNmPerScreen > 3000) return 10;
+  if (scaleNmPerScreen > 1200) return 5;
   if (scaleNmPerScreen > 150) return 1;
   if (scaleNmPerScreen > 60) return 0.5;
   if (scaleNmPerScreen > 25) return 0.25;
@@ -36,7 +45,7 @@ export function gridStepDeg(scaleNmPerScreen: number): number {
 /** Round distances (NM) a scale bar may represent, ascending. */
 const SCALE_BAR_STEPS_NM = [
   0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 20, 25, 50, 75, 100, 150, 200, 300,
-  500,
+  500, 750, 1000, 1500, 2000, 3000, 5000,
 ];
 
 export interface ScaleBarChoice {

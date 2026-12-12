@@ -118,6 +118,13 @@ interface RadarCanvasProps {
   explorerMode?: boolean;
   selectedAirbaseId?: string | null;
   onSelectAirbase?: (airbaseId: string | null) => void;
+  /** Fused All-theatres explorer: no single bullseye exists, so the
+   * bullseye marker, range rings and radials are not drawn. */
+  hideBullseye?: boolean;
+  /** Fused All-theatres explorer: annotations from every theatre are
+   * shown, but drawing new ones is disabled because ownership (which
+   * theatre they save under) would be ambiguous. */
+  hideAnnotationTools?: boolean;
   /** Operator-drawn annotations for this theatre (scope + explorer). */
   annotations?: Annotation[];
   selectedAnnotationId?: string | null;
@@ -194,6 +201,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
   explorerMode = false,
   selectedAirbaseId = null,
   onSelectAirbase,
+  hideBullseye = false,
+  hideAnnotationTools = false,
   annotations = [],
   selectedAnnotationId = null,
   onSelectAnnotation,
@@ -548,16 +557,18 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             else ctx.lineTo(p.x, p.y);
           });
           ctx.stroke();
-          const mid = awy.points[Math.floor(awy.points.length / 2)];
-          const mp = latLonToScreen(mid.lat, mid.lon);
-          drawHaloText(awy.label, mp.x + 6, mp.y - 4, pal.textMuted, pal.halo);
+          if (scaleNmPerScreen <= 900) {
+            const mid = awy.points[Math.floor(awy.points.length / 2)];
+            const mp = latLonToScreen(mid.lat, mid.lon);
+            drawHaloText(awy.label, mp.x + 6, mp.y - 4, pal.textMuted, pal.halo);
+          }
         }
         ctx.restore();
       }
 
       // 4. Bullseye Range Rings & Radials
       const bePos = latLonToScreen(bullseye.lat, bullseye.lon);
-      if (settings.showRangeRings || settings.showBullseyeGrid) {
+      if (!hideBullseye && (settings.showRangeRings || settings.showBullseyeGrid)) {
         const ringStep = ringStepNm(scaleNmPerScreen);
         const maxRings = 6;
         ctx.font = '600 10px "JetBrains Mono", monospace';
@@ -734,12 +745,16 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           ctx.restore();
 
           const topPt = corners.reduce((best, pt) => (pt.y < best.y ? pt : best), corners[0]);
+          // Zone labels are suppressed zoomed right back (fused view),
+          // where they would sit on top of the airbase clusters.
+          if (scaleNmPerScreen <= 900 || breached || isSelectedZone) {
           const lbl = breached
             ? `ALERT: ${wz.label}`
             : `${wz.label} (${Math.round(wz.widthNm)}×${Math.round(wz.heightNm)}NM · ${formatBearing(
                 wz.angleDeg
               )}°)`;
           drawHaloText(lbl, topPt.x - 24, topPt.y - 7, strokeColor, pal.halo);
+          }
         } else {
           traceGeodesicRing(wz.lat, wz.lon, wz.radiusNm);
           ctx.fillStyle = fillColor;
@@ -749,6 +764,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           ctx.stroke();
           ctx.restore();
 
+          if (scaleNmPerScreen <= 900 || breached || isSelectedZone) {
           const labelGeo = destinationPoint(wz.lat, wz.lon, 315, wz.radiusNm);
           const labelPt = latLonToScreen(labelGeo.lat, labelGeo.lon);
           drawHaloText(
@@ -758,6 +774,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             strokeColor,
             pal.halo
           );
+          }
         }
 
         // Draw center dot; when selected, draw Move + Size/Angle Handles
@@ -1085,6 +1102,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       }
 
       // 8. Bullseye Anchor Symbol
+      if (!hideBullseye) {
       ctx.save();
       const drawBeShape = () => {
         ctx.beginPath();
@@ -1109,6 +1127,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
       ctx.font = '700 10px "JetBrains Mono", monospace';
       drawHaloText(bullseye.name, bePos.x + 13, bePos.y + 4, pal.bullseye, pal.halo);
       ctx.restore();
+      }
 
       // 9. Airbases
       if (settings.showAirbases) {
@@ -1118,28 +1137,45 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           if (!isPointOnScreen(ap.x, ap.y, size.width, size.height, 90)) continue;
           const color = ab.coalition === 'BLUE' ? pal.blue : ab.coalition === 'RED' ? pal.red : pal.neutral;
           const rwRad = (ab.runwayHdg - 90) * DEG_TO_RAD;
+          // Zoomed right back (fused All-theatres) full-size markers
+          // merge into blobs; shrink toward a dot as scale grows.
+          const abRadius =
+            scaleNmPerScreen <= 900
+              ? 9
+              : Math.max(2.5, (9 * 900) / scaleNmPerScreen);
+          const rwHalf = 6.5 * (abRadius / 9);
 
           ctx.save();
           ctx.beginPath();
-          ctx.arc(ap.x, ap.y, 9, 0, Math.PI * 2);
-          ctx.lineWidth = 2.6;
+          ctx.arc(ap.x, ap.y, abRadius, 0, Math.PI * 2);
+          ctx.lineWidth = abRadius < 9 ? 1.4 : 2.6;
           ctx.strokeStyle = pal.halo;
           ctx.stroke();
-          ctx.lineWidth = 1.25;
+          ctx.lineWidth = abRadius < 9 ? 0.9 : 1.25;
           ctx.strokeStyle = color;
           ctx.stroke();
 
           ctx.beginPath();
-          ctx.moveTo(ap.x - Math.cos(rwRad) * 6.5, ap.y - Math.sin(rwRad) * 6.5);
-          ctx.lineTo(ap.x + Math.cos(rwRad) * 6.5, ap.y + Math.sin(rwRad) * 6.5);
+          ctx.moveTo(ap.x - Math.cos(rwRad) * rwHalf, ap.y - Math.sin(rwRad) * rwHalf);
+          ctx.lineTo(ap.x + Math.cos(rwRad) * rwHalf, ap.y + Math.sin(rwRad) * rwHalf);
           ctx.strokeStyle = pal.halo;
-          ctx.lineWidth = 4;
+          ctx.lineWidth = abRadius < 9 ? 2 : 4;
           ctx.stroke();
           ctx.strokeStyle = color;
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = abRadius < 9 ? 1.2 : 2.2;
           ctx.stroke();
 
-          drawHaloText(`${ab.icao} ${ab.name}`, ap.x + 12, ap.y + 3, pal.text, pal.halo);
+          // Beyond whole-theatre zoom (only reachable zoomed right back,
+          // e.g. the fused All-theatres view with 830 airbases) labels
+          // would be an unreadable carpet; markers stay, and the
+          // selected/hovered airbase keeps its label.
+          if (
+            scaleNmPerScreen <= 900 ||
+            ab.id === selectedAirbaseId ||
+            ab.id === hoveredAirbaseId
+          ) {
+            drawHaloText(`${ab.icao} ${ab.name}`, ap.x + 12, ap.y + 3, pal.text, pal.halo);
+          }
           ctx.restore();
 
           if (explorerMode && ab.id === selectedAirbaseId) {
@@ -1611,6 +1647,8 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
     annotationCircleDrag,
     explorerMode,
     selectedAirbaseId,
+    hideBullseye,
+    hoveredAirbaseId,
   ]);
 
   // Zoom keeping the geo point under (sx, sy) fixed on screen. factor < 1
@@ -2353,7 +2391,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             <span>Watch Bubble</span>
           </button>
           )}
-          {(
+          {!hideAnnotationTools && (
             [
               ['MARKPOINT', 'Markpoint', MapPin],
               ['ANNOTATION_CIRCLE', 'Circle Zone', Circle],
@@ -2479,7 +2517,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
             : toolMode === 'ROUTE'
             ? 'Click waypoints · double-click/Enter finishes · Esc cancels'
             : explorerMode
-            ? 'Scroll zooms to cursor · drawing tools save per theatre'
+            ? hideAnnotationTools
+              ? 'Scroll zooms to cursor · pick a theatre to draw annotations'
+              : 'Scroll zooms to cursor · drawing tools save per theatre'
             : 'Right-drag for instant BRAA · Scroll zooms to cursor'}
         </div>
       </div>
@@ -2570,7 +2610,9 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
         )}
       </div>
 
-      {/* Bottom-Right Live Cursor Bullseye Readout */}
+      {/* Bottom-Right Live Cursor Bullseye Readout (hidden in the fused
+          All-theatres view, which has no single bullseye) */}
+      {!hideBullseye && (
       <div
         className={`absolute bottom-3 right-3 flex items-center gap-2.5 px-3 py-1.5 rounded-md border font-mono text-xs tabular-nums pointer-events-none shadow-sm ${
           isLightHud
@@ -2590,6 +2632,7 @@ export const RadarCanvas: React.FC<RadarCanvasProps> = ({
           {settings.useMagnetic ? 'MAG' : 'TRUE'}
         </span>
       </div>
+      )}
     </div>
   );
 };

@@ -1,6 +1,11 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Map as MapIcon, Search, X } from 'lucide-react';
-import { THEATERS } from '../data/theaters/index';
+import {
+  ALL_THEATRES_ID,
+  EXPLORER_THEATERS,
+  THEATERS,
+  explorerTheaterById,
+} from '../data/theaters/index';
 import type { Annotation, AnnotationKind, GeoPoint, ScopeSettings, WatchZone } from '../types/gci';
 import { airbaseBullseyeBraa, filterAirbases } from '../utils/airbase';
 import { formatCoordinates } from '../utils/coords';
@@ -68,7 +73,8 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
   toolMode,
   onToolModeChange,
 }) => {
-  const theater = THEATERS.find((t) => t.id === theaterId) ?? THEATERS[0];
+  const theater = explorerTheaterById(theaterId);
+  const isAllTheatres = theater.id === ALL_THEATRES_ID;
   const [query, setQuery] = useState('');
   const [localSettings, setLocalSettings] = useState<ScopeSettings>(settings);
 
@@ -120,23 +126,58 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
   );
   const selected =
     theater.airbases.find((ab) => ab.id === selectedAirbaseId) ?? null;
+  // In the fused view there is no single bullseye/magnetic variation:
+  // details and BRAA use the selected airbase's home theatre.
+  const homeTheater =
+    (selected?.theaterId
+      ? THEATERS.find((t) => t.id === selected.theaterId)
+      : undefined) ?? theater;
   const braa = selected
     ? airbaseBullseyeBraa(
-        theater.bullseye,
+        homeTheater.bullseye,
         selected,
-        theater.magneticVarDeg,
+        homeTheater.magneticVarDeg,
         localSettings.useMagnetic
       )
     : null;
 
-  const annotations = annotationsByTheater[theater.id] ?? [];
-  const annHandlers = annotationHandlersFor(theater.id);
-  const watchZones = useMemo<WatchZone[]>(
+  // Fused view shows every theatre's annotations and watch zones.
+  // Annotation edits from the canvas route to the owning theatre;
+  // drawing new ones is disabled there (ownership would be ambiguous),
+  // so force the pan tool while it is active.
+  useEffect(() => {
+    if (isAllTheatres && toolMode !== 'PAN') onToolModeChange('PAN');
+  }, [isAllTheatres, toolMode, onToolModeChange]);
+
+  const annotationOwnerById = useMemo(() => {
+    const owners = new Map<string, string>();
+    for (const t of THEATERS) {
+      for (const a of annotationsByTheater[t.id] ?? []) owners.set(a.id, t.id);
+    }
+    return owners;
+  }, [annotationsByTheater]);
+  const annotations = useMemo(
     () =>
-      watchZonesByTheater[theater.id] ??
-      theater.initialWatchZones.map((z) => ({ ...z, breachedIds: [] })),
-    [watchZonesByTheater, theater]
+      isAllTheatres
+        ? THEATERS.flatMap((t) => annotationsByTheater[t.id] ?? [])
+        : annotationsByTheater[theater.id] ?? [],
+    [isAllTheatres, annotationsByTheater, theater.id]
   );
+  const annHandlers = annotationHandlersFor(theater.id);
+  const routedUpdateAnnotation = (id: string, patch: Partial<Annotation>) => {
+    const owner = annotationOwnerById.get(id);
+    if (owner && owner !== theater.id) {
+      annotationHandlersFor(owner).onUpdateAnnotation(id, patch);
+    } else {
+      annHandlers.onUpdateAnnotation(id, patch);
+    }
+  };
+  const watchZones = useMemo<WatchZone[]>(() => {
+    const zonesFor = (t: (typeof THEATERS)[number]) =>
+      watchZonesByTheater[t.id] ??
+      t.initialWatchZones.map((z) => ({ ...z, breachedIds: [] }));
+    return isAllTheatres ? THEATERS.flatMap(zonesFor) : zonesFor(theater);
+  }, [isAllTheatres, watchZonesByTheater, theater]);
 
   const jumpToAirbase = (id: string) => {
     const ab = theater.airbases.find((a) => a.id === id);
@@ -184,7 +225,7 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
               }}
               className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-sm"
             >
-              {THEATERS.map((t) => (
+              {EXPLORER_THEATERS.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name} ({t.airbases.length} airbases)
                 </option>
@@ -192,9 +233,18 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
             </select>
           </label>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {theater.regionLabel} · magnetic variation{' '}
-            {theater.magneticVarDeg >= 0 ? '+' : ''}
-            {theater.magneticVarDeg.toFixed(1)}°
+            {isAllTheatres ? (
+              <>
+                {theater.regionLabel} · no single bullseye, airbase details
+                use the home theatre
+              </>
+            ) : (
+              <>
+                {theater.regionLabel} · magnetic variation{' '}
+                {theater.magneticVarDeg >= 0 ? '+' : ''}
+                {theater.magneticVarDeg.toFixed(1)}°
+              </>
+            )}
           </p>
 
           <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
@@ -205,17 +255,33 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
                 ['showRangeRings', 'Range rings'],
                 ['showTerrain', 'Terrain'],
               ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={localSettings[key]}
-                  onChange={() => toggle(key)}
-                  className="accent-cyan-500"
-                />
-                {label}
-              </label>
-            ))}
+            ).map(([key, label]) => {
+              const bullseyeToggle =
+                key === 'showBullseyeGrid' || key === 'showRangeRings';
+              const disabled = isAllTheatres && bullseyeToggle;
+              return (
+                <label
+                  key={key}
+                  className={`flex items-center gap-1.5 ${
+                    disabled ? 'opacity-50' : 'cursor-pointer'
+                  }`}
+                  title={
+                    disabled
+                      ? 'No single bullseye across all theatres'
+                      : undefined
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    checked={localSettings[key]}
+                    disabled={disabled}
+                    onChange={() => toggle(key)}
+                    className="accent-cyan-500"
+                  />
+                  {label}
+                </label>
+              );
+            })}
           </div>
 
           <label className="block text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -230,7 +296,7 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
                 aria-label="Search airbases"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Name or ICAO…"
+                placeholder={isAllTheatres ? 'Name, ICAO or theatre…' : 'Name or ICAO…'}
                 className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-7 pr-2 py-1.5 text-sm"
               />
             </span>
@@ -254,6 +320,11 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
                 }`}
               >
                 <span className="truncate">{ab.name}</span>
+                {ab.theaterName && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                    {ab.theaterName}
+                  </span>
+                )}
                 <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
                   {ab.icao || '—'}
                 </span>
@@ -271,23 +342,31 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
           aria-label="Theatre annotations"
           className="border-t border-slate-200 dark:border-slate-800 p-4 max-h-[45%] overflow-y-auto shrink-0"
         >
-          <AnnotationPanel
-            annotations={annotations}
-            selectedAnnotationId={selectedAnnotationId}
-            theaterName={theater.name}
-            bullseye={theater.bullseye}
-            magneticVarDeg={theater.magneticVarDeg}
-            settings={localSettings}
-            onSelectAnnotation={onSelectAnnotation}
-            onRenameAnnotation={annHandlers.onRenameAnnotation}
-            onDeleteAnnotation={annHandlers.onDeleteAnnotation}
-            onUpdateAnnotation={annHandlers.onUpdateAnnotation}
-            onImportAnnotations={annHandlers.onImportAnnotations}
-            onFocusAnnotation={(a) => {
-              const c = annotationCentroid(a);
-              onViewportChange({ ...viewport, centerLat: c.lat, centerLon: c.lon });
-            }}
-          />
+          {isAllTheatres ? (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Annotations and watch zones from every theatre are shown on
+              the map. Pick a single theatre to list, draw or edit
+              annotations.
+            </p>
+          ) : (
+            <AnnotationPanel
+              annotations={annotations}
+              selectedAnnotationId={selectedAnnotationId}
+              theaterName={theater.name}
+              bullseye={theater.bullseye}
+              magneticVarDeg={theater.magneticVarDeg}
+              settings={localSettings}
+              onSelectAnnotation={onSelectAnnotation}
+              onRenameAnnotation={annHandlers.onRenameAnnotation}
+              onDeleteAnnotation={annHandlers.onDeleteAnnotation}
+              onUpdateAnnotation={annHandlers.onUpdateAnnotation}
+              onImportAnnotations={annHandlers.onImportAnnotations}
+              onFocusAnnotation={(a) => {
+                const c = annotationCentroid(a);
+                onViewportChange({ ...viewport, centerLat: c.lat, centerLon: c.lon });
+              }}
+            />
+          )}
         </section>
 
         {selected && braa && (
@@ -307,6 +386,12 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
               </button>
             </div>
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-sm">
+              {selected.theaterName && (
+                <div className="col-span-2">
+                  <dt className="text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">Theatre</dt>
+                  <dd>{selected.theaterName}</dd>
+                </div>
+              )}
               <div>
                 <dt className="text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">ICAO</dt>
                 <dd className="font-mono">{selected.icao || '—'}</dd>
@@ -343,7 +428,9 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
               </div>
               <div className="col-span-2">
                 <dt className="text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Bullseye BRAA ({localSettings.useMagnetic ? 'MAG' : 'TRUE'})
+                  Bullseye BRAA
+                  {selected.theaterName ? ` (${homeTheater.name})` : ''} (
+                  {localSettings.useMagnetic ? 'MAG' : 'TRUE'})
                 </dt>
                 <dd className="font-mono tabular-nums">
                   {formatBearing(braa.bearingDeg)} /{' '}
@@ -379,6 +466,7 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
             selectedTrackIds={EMPTY_SET}
             settings={localSettings}
             explorerMode
+            hideBullseye={isAllTheatres}
             selectedAirbaseId={selectedAirbaseId}
             onSelectTrack={noop}
             onSelectAirbase={onSelectAirbase}
@@ -403,7 +491,7 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
         selectedAnnotationId={selectedAnnotationId}
         onSelectAnnotation={onSelectAnnotation}
         onAddAnnotation={annHandlers.onAddAnnotation}
-        onUpdateAnnotation={annHandlers.onUpdateAnnotation}
+        onUpdateAnnotation={routedUpdateAnnotation}
         tracks={[]}
         selectedTrackId={null}
         selectedTrackIds={EMPTY_SET}
@@ -430,6 +518,8 @@ export const MapExplorerView: React.FC<MapExplorerViewProps> = ({
           })
         }
         explorerMode
+        hideBullseye={isAllTheatres}
+        hideAnnotationTools={isAllTheatres}
         selectedAirbaseId={selectedAirbaseId}
         onSelectAirbase={onSelectAirbase}
       />

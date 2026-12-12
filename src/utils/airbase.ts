@@ -51,12 +51,21 @@ export function airbaseBullseyeBraa(
   );
 }
 
-/** Case-insensitive name/ICAO filter for the explorer airbase list. */
+/** Case-insensitive name/ICAO filter for the explorer airbase list.
+ * Fused All-theatres copies also match their home theatre name, so
+ * searching "Germany" lists that theatre's airbases. */
 export function filterAirbases(airbases: Airbase[], query: string): Airbase[] {
   const q = query.trim().toLowerCase();
-  const sorted = [...airbases].sort((a, b) => a.name.localeCompare(b.name));
+  const sorted = [...airbases].sort(
+    (a, b) =>
+      a.name.localeCompare(b.name) ||
+      (a.theaterName ?? '').localeCompare(b.theaterName ?? '')
+  );
   if (!q) return sorted;
   return sorted.filter(
-    (ab) => ab.name.toLowerCase().includes(q) || ab.icao.toLowerCase().includes(q)
+    (ab) =>
+      ab.name.toLowerCase().includes(q) ||
+      ab.icao.toLowerCase().includes(q) ||
+      (ab.theaterName ?? '').toLowerCase().includes(q)
   );
 }

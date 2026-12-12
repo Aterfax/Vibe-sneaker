@@ -17,7 +17,9 @@ export function scaleNmToZoom(scaleNm: number, centerLat: number, widthPx: numbe
   const width = Math.max(200, widthPx || 1200);
   const cosLat = Math.max(0.2, Math.cos((centerLat * Math.PI) / 180));
   const zoom = Math.log2((EQUATOR_NM * cosLat * width) / (TILE_PX * clampScaleNm(scaleNm)));
-  return Math.max(2, Math.min(16, zoom));
+  // Floor 0 (whole world in one 512px tile) so the fused All-theatres
+  // scale fits on narrow canvases; MapLibre minZoom matches.
+  return Math.max(0, Math.min(16, zoom));
 }
 
 export function zoomToScaleNm(zoom: number, centerLat: number, widthPx: number): number {

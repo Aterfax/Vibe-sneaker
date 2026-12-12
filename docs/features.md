@@ -124,7 +124,13 @@ is neutral (ownership is mission-dependent) and there is no built-in
 simulation traffic. The Map Explorer view browses any theatre without
 live objects, no feed connection, with airbase search by name or ICAO,
 click-to-centre at airfield scale, and a details panel giving coordinates
-and bullseye BRAA for the selected airbase.
+and bullseye BRAA for the selected airbase. Its **All theatres** option
+fuses every theatre's airbases, terrain, watch zones and annotations
+into one view, zoomed right back to frame the full extent (zoom out
+reaches 20,000 NM across the screen); search also matches home theatre
+name, details and BRAA use the selected airbase's home theatre, and
+there is no bullseye grid or annotation drawing in the fused view
+(pick a single theatre to draw).
 
 ## Command palette
 

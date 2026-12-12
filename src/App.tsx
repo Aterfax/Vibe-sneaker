@@ -17,7 +17,7 @@ import { ThreatMatrixView } from './components/ThreatMatrixView';
 
 // MapLibre GL is ~800 KB; only load it when the 3D layer is selected.
 const MapLibreScope = lazy(() => import('./components/MapLibreScope'));
-import { THEATERS } from './data/theaters/index';
+import { THEATERS, explorerTheaterById } from './data/theaters/index';
 import {
   AcmiMission,
   Annotation,
@@ -440,7 +440,7 @@ export default function App() {
   });
   const [explorerAirbaseId, setExplorerAirbaseId] = useState<string | null>(null);
   const handleExplorerTheaterChange = useCallback((theaterId: string) => {
-    const next = THEATERS.find((th) => th.id === theaterId) ?? THEATERS[0];
+    const next = explorerTheaterById(theaterId);
     setExplorerTheaterId(next.id);
     setExplorerViewport({
       centerLat: next.centerLat,
@@ -2289,8 +2289,7 @@ export default function App() {
         onSaveOperatorProfile={() => openOperatorProfiles(true)}
         onCentreBullseye={() => {
           if (activeView === 'EXPLORER') {
-            const explorerTheater =
-              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            const explorerTheater = explorerTheaterById(explorerTheaterId);
             setExplorerViewport((vp) => ({
               ...vp,
               centerLat: explorerTheater.bullseye.lat,
@@ -2304,8 +2303,7 @@ export default function App() {
         }}
         onZoomFitTheatre={() => {
           if (activeView === 'EXPLORER') {
-            const explorerTheater =
-              THEATERS.find((th) => th.id === explorerTheaterId) ?? THEATERS[0];
+            const explorerTheater = explorerTheaterById(explorerTheaterId);
             setExplorerViewport({
               centerLat: explorerTheater.centerLat,
               centerLon: explorerTheater.centerLon,

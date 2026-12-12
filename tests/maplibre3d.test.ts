@@ -35,16 +35,19 @@ const track = (patch: Partial<RadarTrack>): RadarTrack => ({
 });
 
 test('scale <-> zoom round-trips and respects closer-zoom floor', () => {
-  for (const scale of [4, 12, 60, 200, 550]) {
+  for (const scale of [4, 12, 60, 200, 550, 16000]) {
     const zoom = scaleNmToZoom(scale, 42, 1400);
     const back = zoomToScaleNm(zoom, 42, 1400);
     assert.ok(Math.abs(back - scale) / scale < 0.01, `${scale} -> ${zoom} -> ${back}`);
   }
-  // 4 NM viewport needs roughly z13-15; 550 NM roughly z6-8.
+  // 4 NM viewport needs roughly z13-15; 550 NM roughly z6-8; the fused
+  // All-theatres scale needs zoom below 2, floored at 0 (whole world).
   assert.ok(scaleNmToZoom(4, 42, 1400) > 12.5);
   assert.ok(scaleNmToZoom(550, 42, 1400) < 9);
+  assert.ok(scaleNmToZoom(16000, 18, 1400) < 2);
+  assert.equal(scaleNmToZoom(20000, 18, 400), 0);
   assert.equal(zoomToScaleNm(20, 42, 1400), 4);
-  assert.equal(zoomToScaleNm(0, 42, 1400), 550);
+  assert.equal(zoomToScaleNm(0, 42, 1400), 20000);
 });
 
 test('track features label air tracks only unless selected/watched', () => {
