@@ -683,19 +683,25 @@ test.describe('Linesman GCI end to end', () => {
     // Switch theatre independently of the feed (Local Sim is Caucasus).
     const theatreSelect = page.getByLabel('Explorer theatre');
     await theatreSelect.selectOption('syria');
-    await expect(page.getByText(/Airbases \(62 of 62\)/)).toBeVisible();
+    await expect(page.getByText(/Airbases \(225 of 225\)/)).toBeVisible();
 
     // Search + list selection shows airbase details.
     await page.getByLabel('Search airbases').fill('Akrotiri');
-    await expect(page.getByText(/Airbases \(1 of 62\)/)).toBeVisible();
-    await page.getByRole('button', { name: /RAF Akrotiri/ }).click();
+    await expect(page.getByText(/Airbases \(1 of 225\)/)).toBeVisible();
+    await page.getByRole('button', { name: /Akrotiri/ }).click();
     const details = page.getByLabel('Airbase details');
     await expect(details).toBeVisible();
     await expect(details.getByText('LCRA')).toBeVisible();
     await expect(details.getByText('BLUE')).toBeVisible();
-    await expect(details.getByText(/76 ft/)).toBeVisible();
-    await expect(details.getByText(/284°/)).toBeVisible();
+    await expect(details.getByText(/69 ft/)).toBeVisible();
+    await expect(details.getByText(/111°/)).toBeVisible();
     await expect(details.getByText(/Bullseye BRAA/)).toBeVisible();
+
+    // New theatres from the refreshed map data browse the same way.
+    await theatreSelect.selectOption('germany');
+    await expect(page.getByText(/Airbases \(247 of 247\)/)).toBeVisible();
+    await page.getByLabel('Search airbases').fill('Wittstock');
+    await expect(page.getByText(/Airbases \(1 of 247\)/)).toBeVisible();
 
     // Another theatre, then Escape clears the selection.
     await theatreSelect.selectOption('caucasus');

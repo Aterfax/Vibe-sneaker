@@ -111,11 +111,12 @@ browser.
 
 ## Theatres and Map Explorer
 
-All eleven DCS theatres are supported, one
+All fourteen DCS theatres are supported, one
 data file each under `src/data/theaters/`: Caucasus, Persian Gulf, Syria,
-Afghanistan, Falklands, Kola, Marianas, Nevada, Normandy, Sinai and The
-Channel. Each provides centre, bullseye, approximate magnetic variation
-and a complete airbase list (306 airbases in total, with ICAO, elevation,
+Afghanistan, Falklands, Germany, Iraq, Kola, Marianas, Marianas WWII,
+Nevada, Normandy, Sinai and The Channel. Each provides centre, bullseye,
+approximate magnetic variation and a complete airbase list (830 airbases
+in total, including heliport markers, with ICAO, elevation,
 runway heading and TACAN where applicable), so live servers and imported
 recordings centre correctly on any map. Caucasus, Persian Gulf and Syria
 carry geographic coalition assignments; beyond those, airbase coalition
@@ -130,7 +131,7 @@ and bullseye BRAA for the selected airbase.
 `Ctrl`/`Cmd`+`K` (or the **Jump to…** header button,
 or `/` when not typing) opens a keyboard-first palette with grouped,
 fuzzy-searched results: jump to a track by callsign, type or `@tag`
-(selects it and centres the scope), open any of the eleven theatres in
+(selects it and centres the scope), open any of the fourteen theatres in
 Map Explorer, switch view (scope, roster, threat matrix, explorer),
 switch feed/server, change map layer, including the 3D terrain layer ,
 toggle overlays (airbases, rings, trails, labels, icons), theme, units
