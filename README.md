@@ -48,8 +48,8 @@ a map explorer and an operator scratch pad. It is fed by:
 - **Drawing tools**: markpoints, circle/polygon zones and routes with
   leg geometry, drag editing, per-theatre persistence, and
   GeoJSON/KML/CSV export and import.
-- **Theatres and Map Explorer**: all eleven DCS theatres with complete
-  airbase lists (306 airbases); Explorer browses any theatre's
+- **Theatres and Map Explorer**: all fourteen DCS theatres with complete
+  airbase lists (830 airbases); Explorer browses any theatre's
   airbases without a feed connection.
 - **Command palette**: `Ctrl`/`Cmd`+`K` to jump to tracks, theatres,
   views, feeds, layers, profiles and actions; `?` lists shortcuts.

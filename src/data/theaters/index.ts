@@ -4,8 +4,11 @@ import { PersianGulfTheater } from './persian-gulf';
 import { SyriaTheater } from './syria';
 import { AfghanistanTheater } from './afghanistan';
 import { FalklandsTheater } from './falklands';
+import { GermanyTheater } from './germany';
+import { IraqTheater } from './iraq';
 import { KolaTheater } from './kola';
 import { MarianasTheater } from './marianas';
+import { MarianasWWIITheater } from './marianas-wwii';
 import { NevadaTheater } from './nevada';
 import { NormandyTheater } from './normandy';
 import { SinaiTheater } from './sinai';
@@ -25,8 +28,11 @@ export const THEATERS: TheaterData[] = [
   SyriaTheater,
   AfghanistanTheater,
   FalklandsTheater,
+  GermanyTheater,
+  IraqTheater,
   KolaTheater,
   MarianasTheater,
+  MarianasWWIITheater,
   NevadaTheater,
   NormandyTheater,
   SinaiTheater,

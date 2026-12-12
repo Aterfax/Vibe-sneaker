@@ -39,8 +39,9 @@ and imported recordings apply the same selector client-side.
 
 Each roster entry's `theaterId` selects the scope's theatre data (centre,
 bullseye, magnetic variation, airbases). Valid ids: `caucasus`,
-`persian-gulf`, `syria`, `afghanistan`, `falklands`, `kola`, `marianas`,
-`nevada`, `normandy`, `sinai`, `the-channel`.
+`persian-gulf`, `syria`, `afghanistan`, `falklands`, `germany`, `iraq`,
+`kola`, `marianas`, `marianas-wwii`, `nevada`, `normandy`, `sinai`,
+`the-channel`.
 
 Endpoint addresses, whitelist patterns and passwords are **not** sent to
 browsers. If a roster entry needs a password, put it in a git-ignored

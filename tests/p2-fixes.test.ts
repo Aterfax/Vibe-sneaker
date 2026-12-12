@@ -374,7 +374,8 @@ describe('theatre support', () => {
     assert.equal(new Set(ids).size, ids.length);
     for (const id of [
       'caucasus', 'persian-gulf', 'syria', 'afghanistan', 'falklands',
-      'kola', 'marianas', 'nevada', 'normandy', 'sinai', 'the-channel',
+      'germany', 'iraq', 'kola', 'marianas', 'marianas-wwii', 'nevada',
+      'normandy', 'sinai', 'the-channel',
     ]) {
       assert.ok(ids.includes(id), `missing theatre ${id}`);
     }
