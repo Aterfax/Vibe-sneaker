@@ -26,7 +26,7 @@ jobs:
         node: [22, 24]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # Nothing here pushes via git; do not leave the token in
           # .git/config where later steps (npm scripts, tests) can read it.
@@ -62,7 +62,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -81,7 +81,7 @@ jobs:
     needs: check
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # Nothing here pushes via git; do not leave the token in
           # .git/config where later steps (npm scripts, tests) can read it.
